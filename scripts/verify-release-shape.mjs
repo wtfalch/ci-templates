@@ -106,20 +106,20 @@ function isTestStep(step) {
 const RELEASE_SETUP_USES = /^wtfalch\/ci-templates\/\.github\/actions\/release-setup@[0-9a-f]{40}$/;
 const SECRET_NAME_PATTERN = /^[A-Z][A-Z0-9_]*$/;
 const STEP_ALLOWED_KEYS = new Set(['id', 'name', 'uses', 'run', 'if', 'env', 'with']);
-// Characters that let one `run:` line chain into a second command, open a
-// subshell, or span more than one line; none of them belongs in a step that
-// only runs a single pnpm script.
-const RUN_BANNED_SUBSTRINGS = [';', '&&', '||', '|', '`', '$(', '\n'];
-// Built-in pnpm commands that run arbitrary code or packages from outside
-// the lockfile (install, say, a package named on the command line, or shell
-// out to another binary) rather than a script this repo already committed.
-const RUN_BANNED_SUBCOMMANDS = new Set(['dlx', 'exec', 'add']);
+// The only run lines a real job may hold, as one positive pattern: pnpm,
+// an optional `--filter <package>`, then a frozen install, or `build`,
+// `check`, `test[:name]` or `run <script>` followed by plain arguments
+// (letters, digits and `_ . / -` only). Anything else is refused: no shell
+// operators, no redirection, no `$` or `${{ }}` (expression injection), no
+// pnpm command that fetches or runs code from outside the lockfile
+// (`exec`, `dlx`, `add`, `install <pkg>`, `create`, `update`, `node`).
+// Steps that need more (a docker compose, a bash script) widen this by an
+// issue of their own.
+const REAL_JOB_RUN =
+  /^pnpm(?: --filter [@a-z0-9/._-]+)? (?:install --frozen-lockfile(?: --ignore-scripts)?|(?:build|check|test(?::[a-z0-9:_-]+)?|run [a-z0-9:_-]+)(?: [A-Za-z0-9_./-]+)*)$/;
 
 function isAllowedRealJobRun(run) {
-  if (typeof run !== 'string' || !run.startsWith('pnpm ')) return false;
-  if (RUN_BANNED_SUBSTRINGS.some((substring) => run.includes(substring))) return false;
-  const subcommand = run.slice('pnpm '.length).trim().split(/\s+/)[0];
-  return !RUN_BANNED_SUBCOMMANDS.has(subcommand);
+  return typeof run === 'string' && REAL_JOB_RUN.test(run);
 }
 
 function checkTriggers(rawOn, violations) {
@@ -310,6 +310,9 @@ function checkRealJobNoSecretInEnv(jobs, topLevelEnv, violations) {
     if (isRealJob(job) && readsSecrets(job.env)) {
       violations.push(violation(RULES.realJobNoSecretInEnv, `job "${jobId}" env references secrets`));
     }
+    if (!isRealJob(job) && job.env !== undefined) {
+      violations.push(violation(RULES.realJobNoSecretInEnv, `job "${jobId}" calls a workflow and may hold no env`));
+    }
   }
 }
 
@@ -335,10 +338,14 @@ function checkStepSecretsPlacement(jobId, step, index, violations) {
 function checkSecretEnvKeyEqualsName(jobId, step, violations) {
   if (step.uses !== undefined || !isTestStep(step)) return;
   const env = step.env;
-  if (env === undefined || env === null || typeof env !== 'object' || Array.isArray(env)) return;
+  if (env === undefined) return;
+  if (env === null || typeof env !== 'object' || Array.isArray(env)) {
+    violations.push(violation(RULES.secretEnvKeyEqualsName, `job "${jobId}" step "${step.id}" env must be a mapping`));
+    return;
+  }
   for (const [key, value] of Object.entries(env)) {
     const expected = `\${{ secrets.${key} }}`;
-    if (!SECRET_NAME_PATTERN.test(key) || value !== expected) {
+    if (!SECRET_NAME_PATTERN.test(key) || key.startsWith('GITHUB_') || value !== expected) {
       violations.push(
         violation(RULES.secretEnvKeyEqualsName, `job "${jobId}" step "${step.id}" env "${key}" must be "${expected}"`),
       );

@@ -557,3 +557,68 @@ test('real-job-steps-known-keys-refuses-secrets-in-a-step-name', () => {
   const text = mutate('      - run: pnpm check\n', '      - name: ${{ secrets.FOO }}\n        run: pnpm check\n');
   assertViolation(text, RULE_REAL_JOB_STEP_KNOWN_KEYS);
 });
+
+test('secret-env-refuses-a-test-step-env-that-is-not-a-mapping', () => {
+  const text = mutate(
+    '        env:\n          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}\n          TEST_API_KEY: ${{ secrets.TEST_API_KEY }}\n',
+    '        env: ${{ fromJSON(toJSON(secrets)) }}\n',
+  );
+  assertViolation(text, RULE_SECRET_ENV_KEY_EQUALS_NAME);
+});
+
+test('secret-env-refuses-github-token', () => {
+  const text = mutate(
+    '          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}\n',
+    '          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}\n',
+  );
+  assertViolation(text, RULE_SECRET_ENV_KEY_EQUALS_NAME);
+});
+
+test('real-job-run-refuses-anything-outside-the-positive-pattern', () => {
+  const refused = [
+    'pnpm test & curl evil',
+    'pnpm test > out',
+    'pnpm test < in',
+    'pnpm --filter x exec curl evil',
+    'pnpm -r dlx evil',
+    'pnpm -c x',
+    'pnpm install evil',
+    'pnpm install --frozen-lockfile evil',
+    'pnpm i evil',
+    'pnpm create evil',
+    'pnpm update',
+    'pnpm node -e x',
+    'pnpm test ${{ github.ref_name }}',
+    'pnpm test $HOME',
+    'pnpm test\\ x',
+  ];
+  for (const run of refused) {
+    const text = mutate('        run: pnpm test:secrets\n', `        run: ${JSON.stringify(run)}\n`);
+    assertViolation(text, RULE_REAL_JOB_STEPS_ALLOWLIST);
+  }
+});
+
+test('real-job-run-accepts-the-forms-a-real-suite-uses', () => {
+  const accepted = [
+    'pnpm build',
+    'pnpm install --frozen-lockfile --ignore-scripts',
+    'pnpm --filter @wtfalch/example test:real contract/real/example.real.ts',
+    'pnpm run cleanup',
+  ];
+  for (const run of accepted) {
+    const text = mutate('        run: pnpm test:secrets\n', `        run: ${JSON.stringify(run)}\n`);
+    assert.deepStrictEqual(
+      verifyReleaseShape(text).filter((v) => v.startsWith(`${RULE_REAL_JOB_STEPS_ALLOWLIST}:`)),
+      [],
+      run,
+    );
+  }
+});
+
+test('called-job-refuses-env', () => {
+  const text = mutate(
+    '  gate:\n    uses: ',
+    '  gate:\n    env:\n      X: ${{ secrets.A }}\n    uses: ',
+  );
+  assertViolation(text, RULE_REAL_JOB_NO_SECRET_IN_ENV);
+});
