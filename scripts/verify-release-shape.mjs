@@ -11,6 +11,7 @@ import { parseStrictYaml, readWorkflow } from './lib/workflow.mjs';
 const RULES = {
   triggers: 'release-triggers-are-tags-and-dispatch-only',
   topPermissions: 'release-top-level-permissions-are-contents-read',
+  jobPermissions: 'release-job-permissions-never-escalate',
   pinnedTemplates: 'release-calls-only-pinned-template-workflows',
   noSecretsInherit: 'release-never-passes-secrets-inherit',
   shipNeedsAll: 'release-ship-needs-the-gate-and-every-other-job',
@@ -19,12 +20,20 @@ const RULES = {
   unknownKeys: 'release-refuses-unknown-keys',
 };
 
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
 const TEMPLATE_WORKFLOW_NAMES = ['release-gate.yml', 'release-npm.yml', 'release-deploy.yml'];
 const PINNED_USES = new RegExp(
-  `^wtfalch/ci-templates/\\.github/workflows/(?:${TEMPLATE_WORKFLOW_NAMES.join('|')})@[0-9a-f]{40}$`,
+  `^wtfalch/ci-templates/\\.github/workflows/(?:${TEMPLATE_WORKFLOW_NAMES.map(escapeRegExp).join('|')})@[0-9a-f]{40}$`,
 );
 const TAG_PATTERN = /^[a-z0-9-]*v\*$/;
 const SHIP_IF = "startsWith(github.ref, 'refs/tags/') && github.event_name != 'workflow_dispatch'";
+// Matches a GitHub Actions expression that reads the secrets context: dot
+// access (`secrets.NAME`), bracket access (`secrets['NAME']`/`secrets["NAME"]`),
+// or the whole context dumped with `toJSON(secrets)`.
+const SECRETS_EXPRESSION = /\bsecrets\s*[.[]|\btoJSON\s*\(\s*secrets\s*\)/;
 
 const TOP_LEVEL_ALLOWED_KEYS = new Set(['name', 'on', 'permissions', 'concurrency', 'env', 'jobs']);
 const JOB_ALLOWED_KEYS = new Set([
@@ -110,7 +119,7 @@ function checkTopLevelPermissions(permissions, violations) {
     violations.push(violation(RULES.topPermissions, 'permissions is missing'));
     return;
   }
-  if (typeof permissions !== 'object' || Array.isArray(permissions)) {
+  if (permissions === null || typeof permissions !== 'object' || Array.isArray(permissions)) {
     violations.push(violation(RULES.topPermissions, 'permissions must be a mapping'));
     return;
   }
@@ -139,7 +148,7 @@ function checkSecrets(jobId, job, violations) {
   if (job.secrets === 'inherit') {
     violations.push(violation(RULES.noSecretsInherit, `job "${jobId}" uses "secrets: inherit"`));
   } else if (job.secrets !== undefined) {
-    if (typeof job.secrets !== 'object' || Array.isArray(job.secrets)) {
+    if (job.secrets === null || typeof job.secrets !== 'object' || Array.isArray(job.secrets)) {
       violations.push(violation(RULES.noSecretsInherit, `job "${jobId}" secrets must be a mapping`));
     } else {
       for (const [name, value] of Object.entries(job.secrets)) {
@@ -166,8 +175,8 @@ function checkSecrets(jobId, job, violations) {
 
   if (job.with && typeof job.with === 'object' && !Array.isArray(job.with)) {
     for (const [key, value] of Object.entries(job.with)) {
-      if (typeof value === 'string' && value.includes('secrets.')) {
-        violations.push(violation(RULES.noSecretsInherit, `job "${jobId}" with."${key}" references "secrets."`));
+      if (typeof value === 'string' && SECRETS_EXPRESSION.test(value)) {
+        violations.push(violation(RULES.noSecretsInherit, `job "${jobId}" with."${key}" references the secrets context`));
       }
     }
   }
@@ -200,26 +209,43 @@ function checkShipJob(jobs, violations) {
   }
 }
 
-function checkNpmIdToken(jobs, violations) {
+// A job's own `permissions:` block replaces the workflow's top-level value
+// for that job (GitHub Actions does not merge the two), so a job that sets
+// one has to be checked on its own against the same "no write, no id-token
+// outside the npm job" rule the top level is checked against. A job with no
+// `permissions:` of its own is left out here: it inherits the already-checked
+// top-level value.
+function checkJobPermissions(jobs, violations) {
   for (const [jobId, job] of Object.entries(jobs)) {
     const permissions = job.permissions;
-    if (!permissions || typeof permissions !== 'object' || Array.isArray(permissions)) continue;
-    if (!Object.hasOwn(permissions, 'id-token')) continue;
+    if (permissions === undefined) continue;
+
+    if (permissions === null || typeof permissions !== 'object' || Array.isArray(permissions)) {
+      violations.push(violation(RULES.jobPermissions, `job "${jobId}" permissions must be a mapping`));
+      continue;
+    }
 
     const isNpmJob = usesTemplate(job, 'release-npm.yml');
-    if (!isNpmJob) {
+    const hasIdToken = Object.hasOwn(permissions, 'id-token');
+
+    if (hasIdToken && !isNpmJob) {
       violations.push(
         violation(RULES.npmIdToken, `job "${jobId}" holds "id-token" permission but does not call release-npm.yml`),
       );
-      continue;
-    }
-    if (permissions['id-token'] !== 'write' || permissions.contents !== 'read') {
+    } else if (hasIdToken && isNpmJob && (permissions['id-token'] !== 'write' || permissions.contents !== 'read')) {
       violations.push(
         violation(
           RULES.npmIdToken,
           `job "${jobId}" calling release-npm.yml must hold "id-token: write" and "contents: read"`,
         ),
       );
+    }
+
+    for (const [key, value] of Object.entries(permissions)) {
+      if (key === 'id-token') continue;
+      if (value === 'write') {
+        violations.push(violation(RULES.jobPermissions, `job "${jobId}" permissions."${key}" is "write"`));
+      }
     }
   }
 }
@@ -285,7 +311,7 @@ export function verifyReleaseShape(text) {
   }
 
   checkShipJob(workflow.jobs, violations);
-  checkNpmIdToken(workflow.jobs, violations);
+  checkJobPermissions(workflow.jobs, violations);
   checkExactlyOneGateAndShip(workflow.jobs, violations);
   checkUnknownKeys(Object.keys(raw), workflow.jobs, violations);
 

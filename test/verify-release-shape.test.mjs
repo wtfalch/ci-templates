@@ -23,6 +23,7 @@ const RULE_SHIP_NEEDS_ALL = 'release-ship-needs-the-gate-and-every-other-job';
 const RULE_NPM_ID_TOKEN = 'release-npm-job-alone-holds-id-token';
 const RULE_EXACTLY_ONE = 'release-has-exactly-one-gate-and-one-ship-job';
 const RULE_UNKNOWN_KEYS = 'release-refuses-unknown-keys';
+const RULE_JOB_PERMISSIONS = 'release-job-permissions-never-escalate';
 
 // Replaces one exact, unique substring of the valid fixture and hands back
 // the mutated text, so every test below edits the same known-good starting
@@ -180,6 +181,74 @@ test('id-token-refuses-on-a-real-job', () => {
 test('npm-job-id-token-needs-contents-read-too', () => {
   const text = mutate('    permissions:\n      contents: read\n      id-token: write\n', '    permissions:\n      id-token: write\n');
   assertViolation(text, RULE_NPM_ID_TOKEN);
+});
+
+test('job-permissions-refuse-an-unrelated-write-even-on-the-npm-job', () => {
+  // id-token: write plus contents: read is correct for the npm job, but a
+  // job's own permissions block can name any scope, and only id-token is
+  // special-cased -- packages: write on the same job must still be refused.
+  const text = mutate(
+    '      contents: read\n      id-token: write\n',
+    '      contents: read\n      id-token: write\n      packages: write\n',
+  );
+  assertViolation(text, RULE_JOB_PERMISSIONS);
+});
+
+test('job-permissions-refuse-write-on-a-real-job', () => {
+  // A job's own `permissions:` replaces the top-level value for that job in
+  // real GitHub Actions, so a real job can escalate past the checked
+  // top-level "contents: read" unless its own block is checked too.
+  const text = mutate(
+    '  build:\n    needs: gate\n',
+    '  build:\n    needs: gate\n    permissions:\n      contents: write\n',
+  );
+  assertViolation(text, RULE_JOB_PERMISSIONS);
+});
+
+test('job-permissions-refuse-a-string-shorthand', () => {
+  const text = mutate('  build:\n    needs: gate\n', '  build:\n    needs: gate\n    permissions: write-all\n');
+  assertViolation(text, RULE_JOB_PERMISSIONS);
+});
+
+test('job-permissions-accept-a-job-with-no-permissions-of-its-own', () => {
+  // `build` has no `permissions:` in the valid fixture, so it inherits the
+  // checked top-level value; that must not be a violation on its own.
+  assert.deepStrictEqual(verifyReleaseShape(VALID_TEXT), []);
+});
+
+test('pinned-templates-refuse-a-near-miss-name', () => {
+  // The allowed template names are interpolated into a regex; an unescaped
+  // "." there would match any character, accepting a uses: string that is
+  // not actually one of the three template workflows.
+  const nearMiss = `wtfalch/ci-templates/.github/workflows/release-gateXyml@${'0'.repeat(40)}`;
+  const text = mutate(GATE_USES, nearMiss);
+  assertViolation(text, RULE_PINNED);
+});
+
+test('secrets-refuse-bracket-indexing-in-with', () => {
+  const text = mutate(
+    `    uses: ${GATE_USES}\n`,
+    `    uses: ${GATE_USES}\n    with:\n      token: "\${{ secrets['NPM_TOKEN'] }}"\n`,
+  );
+  assertViolation(text, RULE_NO_SECRETS_INHERIT);
+});
+
+test('secrets-refuse-toJSON-of-secrets-in-with', () => {
+  const text = mutate(
+    `    uses: ${GATE_USES}\n`,
+    `    uses: ${GATE_USES}\n    with:\n      dump: "\${{ toJSON(secrets) }}"\n`,
+  );
+  assertViolation(text, RULE_NO_SECRETS_INHERIT);
+});
+
+test('top-level-permissions-refuse-null-without-crashing', () => {
+  const text = mutate('permissions:\n  contents: read\n', 'permissions: null\n');
+  assertViolation(text, RULE_TOP_PERMISSIONS);
+});
+
+test('secrets-refuse-null-without-crashing', () => {
+  const text = mutate(`    uses: ${GATE_USES}\n`, `    uses: ${GATE_USES}\n    secrets: null\n`);
+  assertViolation(text, RULE_NO_SECRETS_INHERIT);
 });
 
 test('exactly-one-refuses-a-gate-job-not-named-gate', () => {
