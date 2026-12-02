@@ -1,0 +1,24 @@
+name: Verify release.yml shape
+description: >-
+  Runs this repo's own scripts/verify-release-shape.mjs against the caller's
+  release workflow (default .github/workflows/release.yml, or the path given
+  in workflow-path), installing this repo's own pinned dependency from its
+  committed lockfile first. Holds no secret and calls nothing else.
+
+inputs:
+  workflow-path:
+    description: Path, in the caller's checkout, to the workflow to verify
+    default: .github/workflows/release.yml
+
+runs:
+  using: composite
+  steps:
+    - name: Install the verifier's dependencies
+      shell: bash
+      run: pnpm install --frozen-lockfile --ignore-scripts --prod --dir "${{ github.action_path }}/../../.."
+
+    - name: Verify release.yml shape
+      shell: bash
+      run: node "${{ github.action_path }}/../../../scripts/verify-release-shape.mjs" "$WORKFLOW_PATH"
+      env:
+        WORKFLOW_PATH: ${{ inputs.workflow-path }}
