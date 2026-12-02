@@ -1,0 +1,27 @@
+name: Release job setup
+description: >-
+  Checks out the caller's repo, sets up pnpm and Node (with the pnpm cache),
+  then installs the caller's dependencies from its committed lockfile without
+  running lifecycle scripts. A release job's own steps run after this one.
+  Holds no secret and requests no OIDC token.
+
+inputs:
+  node-version:
+    description: Node version to pass to actions/setup-node
+    default: '22'
+  registry-url:
+    description: Registry URL to pass to actions/setup-node, for a publish step
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+    - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1  # v4
+    - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020  # v4
+      with:
+        node-version: ${{ inputs.node-version }}
+        registry-url: ${{ inputs.registry-url }}
+        cache: pnpm
+    - run: pnpm install --frozen-lockfile --ignore-scripts
+      shell: bash
