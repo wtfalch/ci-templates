@@ -388,3 +388,19 @@ test('secrets-refuse-an-expression-in-one-value-even-when-another-value-is-plain
   );
   assertViolation(text, RULE_NO_SECRETS_INHERIT);
 });
+
+test('secrets-accept-an-unrelated-expression-next-to-prose-that-mentions-secrets', () => {
+  // A string can hold an expression that has nothing to do with secrets and
+  // still, after its real closing "}}", go on to say "secrets" in plain
+  // English. Scanning from the expression's start to the end of the whole
+  // string (rather than to that expression's own end) would wrongly pull
+  // that trailing prose into the check.
+  const text = mutate(
+    `    uses: ${GATE_USES}\n`,
+    `    uses: ${GATE_USES}\n    with:\n      message: "ref is \${{ github.ref }} - no secrets here"\n`,
+  );
+  assert.deepStrictEqual(
+    verifyReleaseShape(text).filter((v) => v.startsWith(`${RULE_NO_SECRETS_INHERIT}:`)),
+    [],
+  );
+});

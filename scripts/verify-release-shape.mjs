@@ -30,18 +30,64 @@ const PINNED_USES = new RegExp(
 );
 const TAG_PATTERN = /^[a-z0-9-]*v\*$/;
 const SHIP_IF = "startsWith(github.ref, 'refs/tags/') && github.event_name != 'workflow_dispatch'";
-// True when any string inside the value holds an expression (`${{`) and,
-// anywhere from that expression's start to the end of the string, names the
-// secrets context in any form or letter case (GitHub reads context names
-// case-insensitively). Scanning to the end of the string, not to the first
-// `}}`, means a `}}` inside a string literal in the expression cannot hide a
-// later `secrets` read. A string with no expression is plain text and passes,
-// so `pnpm test:secrets` is not refused.
-function readsSecrets(value) {
-  if (typeof value === 'string') {
-    const at = value.indexOf('${{');
-    return at !== -1 && /\bsecrets\b/i.test(value.slice(at));
+// Finds the end of the `${{ ... }}` expression that starts at `exprStart`
+// (the index right after the opening `${{`), tracking GitHub Actions' own
+// string-literal quoting (single-quoted, '' escapes a literal quote) so a
+// literal "}}" inside a string -- `format('{0}}}', ...)` is one way to write
+// one -- is not mistaken for the expression's real end. Returns the index of
+// the closing "}}", or text.length when the expression is never closed.
+function expressionEnd(text, exprStart) {
+  let i = exprStart;
+  let inString = false;
+  while (i < text.length) {
+    const ch = text[i];
+    if (inString) {
+      if (ch === "'") {
+        if (text[i + 1] === "'") {
+          i += 2;
+          continue;
+        }
+        inString = false;
+      }
+      i += 1;
+      continue;
+    }
+    if (ch === "'") {
+      inString = true;
+      i += 1;
+      continue;
+    }
+    if (ch === '}' && text[i + 1] === '}') return i;
+    i += 1;
   }
+  return text.length;
+}
+
+// True when some `${{ ... }}` expression in the string names the secrets
+// context, in any form or letter case (GitHub reads context names
+// case-insensitively). A string with no expression is plain text and is
+// never flagged ("pnpm test:secrets" is not refused); text outside an
+// expression's own span -- including whatever follows its real closing
+// "}}" -- is not scanned either, so an unrelated expression next to prose
+// that happens to mention "secrets" is not a false positive.
+function stringReadsSecrets(text) {
+  let index = 0;
+  while (true) {
+    const start = text.indexOf('${{', index);
+    if (start === -1) return false;
+    const end = expressionEnd(text, start + 3);
+    if (/\bsecrets\b/i.test(text.slice(start + 3, end))) return true;
+    index = end + 2;
+  }
+}
+
+// True when any string inside the value (recursing into objects and arrays)
+// reads the secrets context. Recursing per value, instead of scanning one
+// flattened `JSON.stringify` of the whole `with:` block, keeps an expression
+// in one field from being paired with the word "secrets" sitting in an
+// unrelated sibling field.
+function readsSecrets(value) {
+  if (typeof value === 'string') return stringReadsSecrets(value);
   if (value !== null && typeof value === 'object') {
     return Object.values(value).some(readsSecrets);
   }
