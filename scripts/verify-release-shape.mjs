@@ -109,14 +109,15 @@ const STEP_ALLOWED_KEYS = new Set(['id', 'name', 'uses', 'run', 'if', 'env', 'wi
 // The only run lines a real job may hold, as one positive pattern: pnpm,
 // an optional `--filter <package>`, then a frozen install, or `build`,
 // `check`, `test[:name]` or `run <script>` followed by plain arguments
-// (letters, digits and `_ . / -` only). Anything else is refused: no shell
+// (letters, digits and `_ . / -` only, never starting with `-`, so no flag
+// such as `--require` or `--script-shell` reaches pnpm or the script). Anything else is refused: no shell
 // operators, no redirection, no `$` or `${{ }}` (expression injection), no
 // pnpm command that fetches or runs code from outside the lockfile
 // (`exec`, `dlx`, `add`, `install <pkg>`, `create`, `update`, `node`).
 // Steps that need more (a docker compose, a bash script) widen this by an
 // issue of their own.
 const REAL_JOB_RUN =
-  /^pnpm(?: --filter [@a-z0-9/._-]+)? (?:install --frozen-lockfile(?: --ignore-scripts)?|(?:build|check|test(?::[a-z0-9:_-]+)?|run [a-z0-9:_-]+)(?: [A-Za-z0-9_./-]+)*)$/;
+  /^pnpm(?: --filter [@a-z0-9/._-]+)? (?:install --frozen-lockfile(?: --ignore-scripts)?|(?:build|check|test(?::[a-z0-9:_-]+)?|run [a-z0-9:_-]+)(?: [A-Za-z0-9_./][A-Za-z0-9_./-]*)*)$/;
 
 function isAllowedRealJobRun(run) {
   return typeof run === 'string' && REAL_JOB_RUN.test(run);

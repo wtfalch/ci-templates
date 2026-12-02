@@ -591,6 +591,11 @@ test('real-job-run-refuses-anything-outside-the-positive-pattern', () => {
     'pnpm test ${{ github.ref_name }}',
     'pnpm test $HOME',
     'pnpm test\\ x',
+    'pnpm test --require ./x.js',
+    'pnpm test:real --loader=./x.mjs',
+    'pnpm run cleanup -r ./x',
+    'pnpm test --script-shell ./x',
+    'pnpm --filter x test -- --import ./x',
   ];
   for (const run of refused) {
     const text = mutate('        run: pnpm test:secrets\n', `        run: ${JSON.stringify(run)}\n`);
