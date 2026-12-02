@@ -2,8 +2,8 @@
 // set of rules: triggers, top-level permissions, which template workflows a
 // job may call, secrets passed to a called job, the ship job's `needs` and
 // `if`, who may hold `id-token: write`, exactly one gate and one ship job,
-// and unknown keys. The rules about a repo's own real jobs and their steps
-// come in a later issue; this one stops at the shape above.
+// unknown keys, and the shape of a repo's own real jobs: where they may read
+// secrets from, and what their steps may run.
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseStrictYaml, readWorkflow } from './lib/workflow.mjs';
@@ -18,6 +18,17 @@ const RULES = {
   npmIdToken: 'release-npm-job-alone-holds-id-token',
   exactlyOne: 'release-has-exactly-one-gate-and-one-ship-job',
   unknownKeys: 'release-refuses-unknown-keys',
+  jobShapeExclusive: 'job-refuses-uses-and-steps-together',
+  realJobNoWithOrSecrets: 'real-job-refuses-with-and-secrets',
+  realJobNeedsGate: 'real-job-needs-the-gate',
+  realJobRunsOnLabel: 'real-job-runs-on-the-runner-label',
+  realJobBounded: 'real-job-is-bounded',
+  realJobContentsReadOnly: 'real-job-holds-contents-read-only',
+  realJobNoSecretInEnv: 'real-job-holds-no-secret-in-job-or-top-level-env',
+  secretsOnlyInTestStepEnv: 'secrets-sit-only-in-test-step-env',
+  secretEnvKeyEqualsName: 'secret-env-key-equals-secret-name',
+  realJobStepsAllowlist: 'real-job-steps-are-an-allowlist',
+  realJobStepKnownKeys: 'real-job-steps-hold-only-known-keys',
 };
 
 function escapeRegExp(text) {
@@ -78,6 +89,39 @@ function isGateJob(job) {
 
 function isShipJob(job) {
   return usesTemplate(job, 'release-npm.yml') || usesTemplate(job, 'release-deploy.yml');
+}
+
+// A "real job" is any job without `uses`: it runs the repo's own steps on a
+// runner, instead of calling one of this repo's template workflows.
+function isRealJob(job) {
+  return job.uses === undefined;
+}
+
+// A "test step" is a step whose `id` starts `real-`: the one place a real
+// job's env may read a secret from.
+function isTestStep(step) {
+  return typeof step.id === 'string' && step.id.startsWith('real-');
+}
+
+const RELEASE_SETUP_USES = /^wtfalch\/ci-templates\/\.github\/actions\/release-setup@[0-9a-f]{40}$/;
+const SECRET_NAME_PATTERN = /^[A-Z][A-Z0-9_]*$/;
+const STEP_ALLOWED_KEYS = new Set(['id', 'name', 'uses', 'run', 'if', 'env', 'with']);
+// The only run lines a real job may hold, as one positive pattern: pnpm,
+// an optional `--filter <package>`, then a frozen install, or `build`,
+// `check`, `test[:name]` or `run <script>` followed by plain arguments
+// (letters, digits and `_ . / -` only, never starting with `-`; the same holds for the filter value and the
+// script name, so no flag
+// such as `--require` or `--script-shell` reaches pnpm or the script). Anything else is refused: no shell
+// operators, no redirection, no `$` or `${{ }}` (expression injection), no
+// pnpm command that fetches or runs code from outside the lockfile
+// (`exec`, `dlx`, `add`, `install <pkg>`, `create`, `update`, `node`).
+// Steps that need more (a docker compose, a bash script) widen this by an
+// issue of their own.
+const REAL_JOB_RUN =
+  /^pnpm(?: --filter [@a-z0-9][@a-z0-9/._-]*)? (?:install --frozen-lockfile(?: --ignore-scripts)?|(?:build|check|test(?::[a-z0-9][a-z0-9:_-]*)?|run [a-z0-9][a-z0-9:_-]*)(?: [A-Za-z0-9_./][A-Za-z0-9_./-]*)*)$/;
+
+function isAllowedRealJobRun(run) {
+  return typeof run === 'string' && REAL_JOB_RUN.test(run);
 }
 
 function checkTriggers(rawOn, violations) {
@@ -190,6 +234,164 @@ function checkSecrets(jobId, job, violations) {
 
   if (job.with !== undefined && readsSecrets(job.with)) {
     violations.push(violation(RULES.noSecretsInherit, `job "${jobId}" with references the secrets context`));
+  }
+}
+
+// A job either calls one of this repo's template workflows (`uses`) or runs
+// its own steps (`steps`); GitHub Actions refuses both on one job, but the
+// refusal is at run time, so this catches it before anything is pushed.
+function checkJobShapeExclusive(jobId, job, violations) {
+  if (job.uses !== undefined && job.steps !== undefined) {
+    violations.push(violation(RULES.jobShapeExclusive, `job "${jobId}" holds both "uses" and "steps"`));
+  }
+}
+
+// `secrets` and `with` only mean something on a job that calls a template
+// workflow; a real job carrying either is either a leftover from turning a
+// called job into a real one, or an attempt to smuggle a secret in through
+// a job-level key `checkSecrets` does not look at.
+function checkRealJobNoWithOrSecrets(jobId, job, violations) {
+  if (!isRealJob(job)) return;
+  if (job.secrets !== undefined) {
+    violations.push(violation(RULES.realJobNoWithOrSecrets, `job "${jobId}" (no "uses") holds "secrets"`));
+  }
+  if (job.with !== undefined) {
+    violations.push(violation(RULES.realJobNoWithOrSecrets, `job "${jobId}" (no "uses") holds "with"`));
+  }
+}
+
+function checkRealJobNeeds(jobId, job, violations) {
+  if (!isRealJob(job)) return;
+  if (!job.needs.includes('gate')) {
+    violations.push(violation(RULES.realJobNeedsGate, `job "${jobId}" needs must include "gate"`));
+  }
+}
+
+function checkRealJobRunsOn(jobId, job, violations) {
+  if (!isRealJob(job)) return;
+  if (job.runsOn !== 'puzl-ubuntu-latest') {
+    violations.push(violation(RULES.realJobRunsOnLabel, `job "${jobId}" runs-on must be "puzl-ubuntu-latest"`));
+  }
+}
+
+function checkRealJobTimeout(jobId, job, violations) {
+  if (!isRealJob(job)) return;
+  const timeout = job.timeoutMinutes;
+  if (typeof timeout !== 'number' || !Number.isInteger(timeout) || timeout < 1 || timeout > 30) {
+    violations.push(violation(RULES.realJobBounded, `job "${jobId}" timeout-minutes must be a whole number from 1 to 30`));
+  }
+}
+
+// A job's own `permissions:` replaces the top-level value for that job, so a
+// real job that sets one has to set exactly `{contents: read}` -- a real job
+// with no `permissions:` of its own still inherits the checked top-level
+// value and is left alone here.
+function checkRealJobContentsReadOnly(jobId, job, violations) {
+  if (!isRealJob(job)) return;
+  const permissions = job.permissions;
+  if (permissions === undefined) return;
+  const isExactlyContentsRead =
+    permissions !== null &&
+    typeof permissions === 'object' &&
+    !Array.isArray(permissions) &&
+    Object.keys(permissions).length === 1 &&
+    permissions.contents === 'read';
+  if (!isExactlyContentsRead) {
+    violations.push(violation(RULES.realJobContentsReadOnly, `job "${jobId}" permissions must equal "{contents: read}"`));
+  }
+}
+
+// A secret a real job's env names is live for every step the job runs, so it
+// has to come from somewhere narrower: a test step's own env, checked by
+// `checkStepSecretsPlacement` and `checkSecretEnvKeyEqualsName` below.
+function checkRealJobNoSecretInEnv(jobs, topLevelEnv, violations) {
+  if (readsSecrets(topLevelEnv)) {
+    violations.push(violation(RULES.realJobNoSecretInEnv, 'top-level env references secrets'));
+  }
+  for (const [jobId, job] of Object.entries(jobs)) {
+    if (isRealJob(job) && readsSecrets(job.env)) {
+      violations.push(violation(RULES.realJobNoSecretInEnv, `job "${jobId}" env references secrets`));
+    }
+    if (!isRealJob(job) && job.env !== undefined) {
+      violations.push(violation(RULES.realJobNoSecretInEnv, `job "${jobId}" calls a workflow and may hold no env`));
+    }
+  }
+}
+
+// `run`, `with` and `if` never read a secret, on any step. `env` may, but
+// only on a test step that has no `uses` of its own -- a called action's
+// step, or a step whose `id` does not start `real-`, never gets one either.
+function checkStepSecretsPlacement(jobId, step, index, violations) {
+  if (readsSecrets(step.run) || readsSecrets(step.with) || readsSecrets(step.if)) {
+    violations.push(
+      violation(RULES.secretsOnlyInTestStepEnv, `job "${jobId}" step ${index} references secrets outside a test step's env`),
+    );
+  }
+  const envMayHoldSecrets = step.uses === undefined && isTestStep(step);
+  if (!envMayHoldSecrets && readsSecrets(step.env)) {
+    violations.push(
+      violation(RULES.secretsOnlyInTestStepEnv, `job "${jobId}" step ${index} env references secrets outside a test step`),
+    );
+  }
+}
+
+// A test step's env exists to carry secrets, and only secrets: each value
+// must be the one secret its own key names, with nothing added around it.
+function checkSecretEnvKeyEqualsName(jobId, step, violations) {
+  if (step.uses !== undefined || !isTestStep(step)) return;
+  const env = step.env;
+  if (env === undefined) return;
+  if (env === null || typeof env !== 'object' || Array.isArray(env)) {
+    violations.push(violation(RULES.secretEnvKeyEqualsName, `job "${jobId}" step "${step.id}" env must be a mapping`));
+    return;
+  }
+  for (const [key, value] of Object.entries(env)) {
+    const expected = `\${{ secrets.${key} }}`;
+    if (!SECRET_NAME_PATTERN.test(key) || key.startsWith('GITHUB_') || value !== expected) {
+      violations.push(
+        violation(RULES.secretEnvKeyEqualsName, `job "${jobId}" step "${step.id}" env "${key}" must be "${expected}"`),
+      );
+    }
+  }
+}
+
+// A real job's steps are, in order, one pinned call to this repo's own
+// `release-setup` action, then nothing but `run` steps, each a single pnpm
+// script with no way to chain into a second command.
+function checkRealJobSteps(jobId, job, violations) {
+  if (!isRealJob(job)) return;
+  const steps = job.steps ?? [];
+  const setupStep = steps[0];
+  if (!setupStep || typeof setupStep.uses !== 'string' || !RELEASE_SETUP_USES.test(setupStep.uses)) {
+    violations.push(
+      violation(RULES.realJobStepsAllowlist, `job "${jobId}" must start with a pinned "release-setup" step`),
+    );
+  }
+  for (let index = 1; index < steps.length; index += 1) {
+    const step = steps[index];
+    if (step.uses !== undefined) {
+      violations.push(
+        violation(RULES.realJobStepsAllowlist, `job "${jobId}" step ${index} uses "${step.uses}", only run steps may follow setup`),
+      );
+    } else if (!isAllowedRealJobRun(step.run)) {
+      violations.push(
+        violation(RULES.realJobStepsAllowlist, `job "${jobId}" step ${index} run "${step.run}" is not an allowed command`),
+      );
+    }
+  }
+}
+
+// A step may only hold the keys GitHub actually gives it a reason to carry
+// here, and its `name` -- shown in the UI and in logs -- may not reference a
+// secret either.
+function checkStepKnownKeys(jobId, step, index, violations) {
+  for (const key of step.keys ?? []) {
+    if (!STEP_ALLOWED_KEYS.has(key)) {
+      violations.push(violation(RULES.realJobStepKnownKeys, `job "${jobId}" step ${index} key "${key}" is not allowed`));
+    }
+  }
+  if (readsSecrets(step.name)) {
+    violations.push(violation(RULES.realJobStepKnownKeys, `job "${jobId}" step ${index} name references secrets`));
   }
 }
 
@@ -319,8 +521,22 @@ export function verifyReleaseShape(text) {
   for (const [jobId, job] of Object.entries(workflow.jobs)) {
     checkPinnedTemplate(jobId, job, violations);
     checkSecrets(jobId, job, violations);
+    checkJobShapeExclusive(jobId, job, violations);
+    checkRealJobNoWithOrSecrets(jobId, job, violations);
+    checkRealJobNeeds(jobId, job, violations);
+    checkRealJobRunsOn(jobId, job, violations);
+    checkRealJobTimeout(jobId, job, violations);
+    checkRealJobContentsReadOnly(jobId, job, violations);
+    checkRealJobSteps(jobId, job, violations);
+
+    (job.steps ?? []).forEach((step, index) => {
+      checkStepSecretsPlacement(jobId, step, index, violations);
+      checkSecretEnvKeyEqualsName(jobId, step, violations);
+      checkStepKnownKeys(jobId, step, index, violations);
+    });
   }
 
+  checkRealJobNoSecretInEnv(workflow.jobs, workflow.env, violations);
   checkShipJob(workflow.jobs, violations);
   checkJobPermissions(workflow.jobs, violations);
   checkExactlyOneGateAndShip(workflow.jobs, violations);

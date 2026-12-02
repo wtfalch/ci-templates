@@ -19,18 +19,35 @@ jobs:
 
   build:
     needs: gate
-    runs-on: ubuntu-latest
+    runs-on: puzl-ubuntu-latest
     timeout-minutes: 10
     concurrency:
       group: release-build-${{ github.ref }}
     steps:
+      - uses: wtfalch/ci-templates/.github/actions/release-setup@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
       - run: pnpm install --frozen-lockfile
       - run: pnpm check
+
+  test:
+    needs: gate
+    runs-on: puzl-ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: wtfalch/ci-templates/.github/actions/release-setup@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      - id: real-example
+        run: pnpm test:secrets
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+          TEST_API_KEY: ${{ secrets.TEST_API_KEY }}
+      - id: real-example-cleanup
+        if: always()
+        run: pnpm run cleanup
 
   ship:
     needs:
       - gate
       - build
+      - test
     if: startsWith(github.ref, 'refs/tags/') && github.event_name != 'workflow_dispatch'
     permissions:
       contents: read

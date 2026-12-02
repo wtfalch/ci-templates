@@ -73,6 +73,7 @@ function readStep(step) {
   requireMapping(step, 'a step');
   return {
     id: step.id,
+    name: step.name,
     uses: step.uses,
     run: step.run,
     if: step.if,
