@@ -1,0 +1,54 @@
+name: Release deploy
+
+# Reusable workflow that runs a caller's deploy command on a tag push, with
+# the same guard as release-npm.yml -- tag only, never dispatch. Checks out
+# nothing: the command is an ordinary shell command the caller gives (for
+# example curl against an app's Coolify deploy URL with $DEPLOY_TOKEN), so
+# there is no caller code here that could run instead.
+#
+# The optional token is never required -- a command that needs no token
+# still works -- and it reaches only the one deploy step's own env, never a
+# job env, an `if`, or a `with`.
+#
+# Caller (a job in .github/workflows/release.yml):
+#
+#   deploy:
+#     uses: wtfalch/ci-templates/.github/workflows/release-deploy.yml@<sha>
+#     with:
+#       deploy-command: curl -fsS -X POST "$APP_DEPLOY_URL" -H "Authorization: Bearer $DEPLOY_TOKEN"
+#     secrets:
+#       DEPLOY_TOKEN: <the app's Coolify deploy token, held by the caller>
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: runs-on label for the deploy job.
+        type: string
+        default: puzl-ubuntu-latest
+      deploy-command:
+        description: Shell command that performs the deploy. Runs with no checkout.
+        type: string
+        required: true
+    secrets:
+      DEPLOY_TOKEN:
+        description: Passed to the deploy step as DEPLOY_TOKEN. Optional.
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy
+    if: startsWith(github.ref, 'refs/tags/') && github.event_name != 'workflow_dispatch'
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: deploy
+        run: sh -c "$DEPLOY_COMMAND"
+        env:
+          DEPLOY_COMMAND: ${{ inputs.deploy-command }}
+          DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}
