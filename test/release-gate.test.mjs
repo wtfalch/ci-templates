@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { readWorkflow, parseStrictYaml } from '../scripts/lib/workflow.mjs';
 
@@ -113,5 +114,17 @@ test('gate-with-postgres-runs-a-service-and-the-extra-command', () => {
         `job "${jobId}" step "${step.id ?? step.name ?? step.uses ?? step.run}" must not hold DB_URL in its env`,
       );
     }
+  }
+});
+
+test('check-command-runs-as-one-shell-command', () => {
+  for (const jobId of ['gate', 'gate-postgres']) {
+    const step = RAW.jobs[jobId].steps.find((s) => s.name === 'Run the check command');
+    assert.ok(step, `job "${jobId}" must have the check step`);
+    const out = execFileSync('bash', ['-c', step.run], {
+      env: { PATH: process.env.PATH, CHECK_COMMAND: 'printf a && printf "b c"' },
+      encoding: 'utf8',
+    });
+    assert.strictEqual(out, 'ab c', `job "${jobId}" must run a compound check command with its quoting intact`);
   }
 });

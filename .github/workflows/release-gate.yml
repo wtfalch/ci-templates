@@ -69,7 +69,7 @@ jobs:
         with:
           workflow-path: ${{ inputs.workflow-path }}
       - name: Run the check command
-        run: $CHECK_COMMAND
+        run: sh -c "$CHECK_COMMAND"
         env:
           CHECK_COMMAND: ${{ inputs.check-command }}
 
@@ -100,7 +100,7 @@ jobs:
         with:
           workflow-path: ${{ inputs.workflow-path }}
       - name: Run the check command
-        run: $CHECK_COMMAND
+        run: sh -c "$CHECK_COMMAND"
         env:
           CHECK_COMMAND: ${{ inputs.check-command }}
       - name: Run the extra command
