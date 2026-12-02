@@ -30,17 +30,22 @@ const PINNED_USES = new RegExp(
 );
 const TAG_PATTERN = /^[a-z0-9-]*v\*$/;
 const SHIP_IF = "startsWith(github.ref, 'refs/tags/') && github.event_name != 'workflow_dispatch'";
-// True when the text names the secrets context anywhere, in any form (dot
-// access, bracket access, the bare context, any letter case -- GitHub reads
-// context names case-insensitively). This does not first carve out `${{ }}`
-// spans and scan only inside them: an expression can hold a string literal
-// that itself contains the two characters `}}` (GitHub Actions' own
-// `format('{0}}}', ...)` escaping idiom is one way to write one), which ends
-// a naive `${{([\s\S]*?)}}` match before it reaches a `secrets.*` reference
-// later in the same expression. Scanning the whole text for the word has no
-// span to end early inside.
-function readsSecrets(text) {
-  return /\bsecrets\b/i.test(text);
+// True when any string inside the value holds an expression (`${{`) and,
+// anywhere from that expression's start to the end of the string, names the
+// secrets context in any form or letter case (GitHub reads context names
+// case-insensitively). Scanning to the end of the string, not to the first
+// `}}`, means a `}}` inside a string literal in the expression cannot hide a
+// later `secrets` read. A string with no expression is plain text and passes,
+// so `pnpm test:secrets` is not refused.
+function readsSecrets(value) {
+  if (typeof value === 'string') {
+    const at = value.indexOf('${{');
+    return at !== -1 && /\bsecrets\b/i.test(value.slice(at));
+  }
+  if (value !== null && typeof value === 'object') {
+    return Object.values(value).some(readsSecrets);
+  }
+  return false;
 }
 
 const TOP_LEVEL_ALLOWED_KEYS = new Set(['name', 'on', 'permissions', 'concurrency', 'env', 'jobs']);
@@ -183,7 +188,7 @@ function checkSecrets(jobId, job, violations) {
     }
   }
 
-  if (job.with !== undefined && readsSecrets(JSON.stringify(job.with))) {
+  if (job.with !== undefined && readsSecrets(job.with)) {
     violations.push(violation(RULES.noSecretsInherit, `job "${jobId}" with references the secrets context`));
   }
 }

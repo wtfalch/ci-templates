@@ -372,3 +372,19 @@ test('cli-exits-one-when-reached-through-a-symlinked-path', () => {
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('secrets-accept-plain-text-that-names-secrets-without-an-expression', () => {
+  const text = mutate(`    uses: ${GATE_USES}\n`, `    uses: ${GATE_USES}\n    with:\n      check-command: pnpm test:secrets\n`);
+  assert.deepStrictEqual(
+    verifyReleaseShape(text).filter((v) => v.startsWith(`${RULE_NO_SECRETS_INHERIT}:`)),
+    [],
+  );
+});
+
+test('secrets-refuse-an-expression-in-one-value-even-when-another-value-is-plain', () => {
+  const text = mutate(
+    `    uses: ${GATE_USES}\n`,
+    `    uses: ${GATE_USES}\n    with:\n      a: plain\n      b: "\${{ format('}}', SECRETS.FOO) }}"\n`,
+  );
+  assertViolation(text, RULE_NO_SECRETS_INHERIT);
+});
