@@ -74,7 +74,7 @@ jobs:
           FIND_PACKAGE_SCRIPT: ${{ inputs.find-package-script }}
 
       - name: build
-        run: sh -c "$BUILD_COMMAND"
+        run: bash -eo pipefail -c "$BUILD_COMMAND"
         env:
           BUILD_COMMAND: ${{ inputs.build-command }}
 
@@ -95,6 +95,11 @@ jobs:
           TAG_PREFIX: ${{ inputs.tag-prefix }}
           PKG_NAME: ${{ steps.pkg.outputs.name }}
           PKG_VERSION: ${{ steps.pkg.outputs.version }}
+
+      # npm 11.5.1+ is what understands OIDC; the runner's bundled npm may be
+      # older than that regardless of the Node version. It is upgraded before
+      # the tarball check, so the check and the publish use the same npm.
+      - run: npm install -g npm@latest
 
       - name: the tarball holds dist and nothing else
         working-directory: ${{ steps.pkg.outputs.dir }}
@@ -117,10 +122,6 @@ jobs:
             if (!hasDist) { console.error("no files under dist/ in the tarball"); process.exit(1); }
             console.log(`${files.length} files, dist plus package.json, README.md and LICENSE`);
           '
-
-      # npm 11.5.1+ is what understands OIDC; the runner's bundled npm may be
-      # older than that regardless of the Node version.
-      - run: npm install -g npm@latest
 
       - name: publish
         working-directory: ${{ steps.pkg.outputs.dir }}

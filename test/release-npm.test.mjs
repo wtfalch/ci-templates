@@ -67,7 +67,7 @@ test('npm-ship-holds-id-token-and-no-secret', () => {
 test('npm-ship-steps-run-in-this-order', () => {
   const job = publishJob();
   assert.strictEqual(job.steps.length, 7);
-  const [setupStep, findPackageStep, buildStep, tagCheckStep, tarballCheckStep, npmUpgradeStep, publishStep] =
+  const [setupStep, findPackageStep, buildStep, tagCheckStep, npmUpgradeStep, tarballCheckStep, publishStep] =
     job.steps;
 
   assert.match(setupStep.uses, RELEASE_SETUP_PATTERN);
@@ -114,7 +114,7 @@ test('npm-ship-publishes-once-without-provenance', () => {
 test('npm-ship-build-command-reaches-shell-through-env', () => {
   const job = publishJob();
   const buildStep = job.steps[2];
-  assert.strictEqual(buildStep.run, 'sh -c "$BUILD_COMMAND"');
+  assert.strictEqual(buildStep.run, 'bash -eo pipefail -c "$BUILD_COMMAND"');
   assert.ok(buildStep.env && typeof buildStep.env === 'object');
   const values = Object.values(buildStep.env);
   assert.ok(values.includes('${{ inputs.build-command }}'));
@@ -178,7 +178,7 @@ function withStubNpm(packJson, fn) {
 
 test('npm-ship-tarball-check-refuses-stray-and-missing-files', () => {
   const job = publishJob();
-  const tarballCheckStep = job.steps[4];
+  const tarballCheckStep = job.steps.find((s) => s.name === 'the tarball holds dist and nothing else');
   const run = tarballCheckStep.run;
 
   const complete = [{ files: [{ path: 'dist/index.js' }, { path: 'package.json' }, { path: 'README.md' }, { path: 'LICENSE' }] }];
@@ -234,7 +234,7 @@ test('npm-ship-tarball-check-refuses-stray-and-missing-files', () => {
 
 test('npm-ship-tarball-check-handles-both-npm-pack-json-shapes', () => {
   const job = publishJob();
-  const tarballCheckStep = job.steps[4];
+  const tarballCheckStep = job.steps.find((s) => s.name === 'the tarball holds dist and nothing else');
   const run = tarballCheckStep.run;
   const files = [{ path: 'dist/index.js' }, { path: 'package.json' }, { path: 'README.md' }, { path: 'LICENSE' }];
 
@@ -254,4 +254,28 @@ test('npm-ship-tarball-check-handles-both-npm-pack-json-shapes', () => {
       execFileSync('bash', ['-c', run], { env: { PATH: `${stubDir}:${process.env.PATH}` }, stdio: 'ignore' }),
     );
   });
+});
+
+test('npm-ship-checks-the-tarball-under-the-npm-that-publishes', () => {
+  const steps = publishJob().steps;
+  const upgrade = steps.findIndex((s) => s.run === 'npm install -g npm@latest');
+  const check = steps.findIndex((s) => s.name === 'the tarball holds dist and nothing else');
+  const publish = steps.findIndex((s) => typeof s.run === 'string' && s.run.includes('npm publish'));
+  assert.ok(upgrade !== -1 && check !== -1 && publish !== -1);
+  assert.ok(upgrade < check && check < publish, 'npm is upgraded before the tarball check, which runs before publish');
+});
+
+test('npm-ship-build-command-fails-when-any-part-fails', () => {
+  const run = publishJob().steps[2].run;
+  for (const command of ['false; true', 'false | true', 'true; false']) {
+    assert.throws(
+      () => execFileSync('bash', ['-c', run], { env: { PATH: process.env.PATH, BUILD_COMMAND: command }, stdio: 'ignore' }),
+      `build must fail on "${command}"`,
+    );
+  }
+  const out = execFileSync('bash', ['-c', run], {
+    env: { PATH: process.env.PATH, BUILD_COMMAND: 'printf a && printf "b c"' },
+    encoding: 'utf8',
+  });
+  assert.strictEqual(out, 'ab c');
 });
