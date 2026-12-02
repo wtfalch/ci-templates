@@ -1,0 +1,117 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
+import { readWorkflow, parseStrictYaml } from '../scripts/lib/workflow.mjs';
+
+const WORKFLOW_PATH = fileURLToPath(new URL('../.github/workflows/release-gate.yml', import.meta.url));
+const WORKFLOW_TEXT = readFileSync(WORKFLOW_PATH, 'utf8');
+const WORKFLOW = readWorkflow(WORKFLOW_TEXT);
+const RAW = parseStrictYaml(WORKFLOW_TEXT);
+
+const RELEASE_SETUP_PATTERN = /^wtfalch\/ci-templates\/\.github\/actions\/release-setup@[0-9a-f]{40}$/;
+const VERIFY_SHAPE_PATTERN = /^wtfalch\/ci-templates\/\.github\/actions\/verify-release-shape@[0-9a-f]{40}$/;
+const DB_URL = 'postgres://postgres:package-test-only@127.0.0.1:5432/postgres';
+
+function rawInputs() {
+  const on = RAW.on;
+  assert.ok(on && typeof on === 'object', 'on must be a mapping');
+  const workflowCall = on.workflow_call;
+  assert.ok(workflowCall && typeof workflowCall === 'object', 'on.workflow_call must be a mapping');
+  const inputs = workflowCall.inputs;
+  assert.ok(inputs && typeof inputs === 'object', 'on.workflow_call.inputs must be a mapping');
+  return inputs;
+}
+
+test('gate-is-callable-only', () => {
+  assert.deepStrictEqual(WORKFLOW.triggers, ['workflow_call']);
+});
+
+test('gate-runs-on-the-runner-input-defaulting-to-puzl', () => {
+  const inputs = rawInputs();
+  assert.strictEqual(inputs.runner.default, 'puzl-ubuntu-latest');
+
+  for (const [jobId, job] of Object.entries(WORKFLOW.jobs)) {
+    assert.strictEqual(job.runsOn, '${{ inputs.runner }}', `job "${jobId}" must run on "\${{ inputs.runner }}"`);
+  }
+});
+
+test('gate-sets-up-then-checks-the-shape-then-runs-check', () => {
+  const inputs = rawInputs();
+  assert.strictEqual(inputs['check-command'].default, 'pnpm check');
+
+  const gate = WORKFLOW.jobs.gate;
+  assert.ok(gate, 'job "gate" must exist');
+  assert.strictEqual(gate.steps.length, 3);
+
+  const [setupStep, verifyStep, checkStep] = gate.steps;
+  assert.match(setupStep.uses, RELEASE_SETUP_PATTERN);
+  assert.match(verifyStep.uses, VERIFY_SHAPE_PATTERN);
+
+  assert.strictEqual(checkStep.uses, undefined);
+  assert.ok(typeof checkStep.run === 'string' && checkStep.run.trim().length > 0, 'the check step must run something');
+  assert.notStrictEqual(checkStep.run, '${{ inputs.check-command }}', 'the input must reach the shell through env, not inline in run');
+  assert.ok(checkStep.env && typeof checkStep.env === 'object', 'the check step must set env');
+  const checkEnvValues = Object.values(checkStep.env);
+  assert.ok(checkEnvValues.includes('${{ inputs.check-command }}'), 'an env var must carry "${{ inputs.check-command }}"');
+  const checkEnvKey = Object.entries(checkStep.env).find(([, value]) => value === '${{ inputs.check-command }}')[0];
+  assert.ok(checkStep.run.includes(`$${checkEnvKey}`), 'the run text must read the check command through that env var');
+});
+
+test('gate-holds-contents-read-and-no-secret', () => {
+  assert.deepStrictEqual(WORKFLOW.permissions, { contents: 'read' });
+
+  for (const [jobId, job] of Object.entries(WORKFLOW.jobs)) {
+    assert.deepStrictEqual(job.permissions, { contents: 'read' }, `job "${jobId}" permissions must be {contents: read}`);
+    assert.ok(job.timeoutMinutes !== undefined, `job "${jobId}" must set timeout-minutes`);
+    assert.ok(job.timeoutMinutes <= 30, `job "${jobId}" timeout-minutes must be at most 30`);
+  }
+
+  assert.ok(!WORKFLOW_TEXT.includes('id-token'), 'workflow file must not reference id-token');
+  assert.ok(!WORKFLOW_TEXT.includes('secrets.'), 'workflow file must not reference secrets.*');
+});
+
+test('gate-with-postgres-runs-a-service-and-the-extra-command', () => {
+  const inputs = rawInputs();
+  assert.strictEqual(inputs.postgres.default, false);
+  assert.strictEqual(inputs['postgres-image'].default, 'postgres:17-alpine');
+  assert.strictEqual(inputs['database-url-var'].default, 'TEST_DATABASE_URL');
+  assert.strictEqual(inputs['extra-command'].default, '');
+
+  const gate = WORKFLOW.jobs.gate;
+  const gatePostgres = WORKFLOW.jobs['gate-postgres'];
+  assert.ok(gatePostgres, 'job "gate-postgres" must exist');
+
+  assert.strictEqual(gatePostgres.if, '${{ inputs.postgres }}');
+  assert.strictEqual(gate.if, '${{ !inputs.postgres }}');
+
+  const rawGatePostgres = RAW.jobs['gate-postgres'];
+  const postgresService = rawGatePostgres.services && rawGatePostgres.services.postgres;
+  assert.ok(postgresService, 'job "gate-postgres" must declare services.postgres');
+  assert.strictEqual(postgresService.image, '${{ inputs.postgres-image }}');
+
+  assert.strictEqual(gatePostgres.steps.length, 4);
+  const [setupStep, verifyStep, checkStep, extraStep] = gatePostgres.steps;
+  assert.match(setupStep.uses, RELEASE_SETUP_PATTERN);
+  assert.match(verifyStep.uses, VERIFY_SHAPE_PATTERN);
+  assert.deepStrictEqual(checkStep, gate.steps[2]);
+
+  assert.strictEqual(extraStep.uses, undefined);
+  assert.strictEqual(extraStep.run, 'env "$URL_VAR=$DB_URL" sh -c "$EXTRA_COMMAND"');
+  assert.notStrictEqual(extraStep.if, undefined, 'the extra-command step must be skippable');
+  assert.deepStrictEqual(extraStep.env, {
+    URL_VAR: '${{ inputs.database-url-var }}',
+    DB_URL,
+    EXTRA_COMMAND: '${{ inputs.extra-command }}',
+  });
+
+  for (const [jobId, job] of Object.entries(WORKFLOW.jobs)) {
+    for (const step of job.steps ?? []) {
+      if (step === extraStep) continue;
+      assert.ok(
+        !(step.env && 'DB_URL' in step.env),
+        `job "${jobId}" step "${step.id ?? step.name ?? step.uses ?? step.run}" must not hold DB_URL in its env`,
+      );
+    }
+  }
+});

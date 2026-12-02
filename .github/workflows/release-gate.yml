@@ -1,0 +1,112 @@
+name: Release gate
+
+# Reusable workflow that gates a release: checks the caller's release.yml
+# shape, then runs the caller's check command. A tag push and a dispatch
+# call the same workflow, so the gate is identical either way. Holds no
+# credential and requests no OIDC token: everything here comes from the
+# caller's own committed lockfile and the two pinned composite actions
+# below.
+#
+# Caller (a job in .github/workflows/release.yml):
+#
+#   gate:
+#     uses: wtfalch/ci-templates/.github/workflows/release-gate.yml@<sha>
+#
+# `gate` runs the check command alone. `gate-postgres` runs it with a
+# Postgres service and, after it, an extra command with the database URL
+# in its env; a caller sets `postgres: true` to run that one instead. The
+# two jobs are mutually exclusive by `if`, so exactly one of them runs.
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        description: runs-on label for both jobs.
+        type: string
+        default: puzl-ubuntu-latest
+      node-version:
+        type: string
+        default: '22'
+      check-command:
+        type: string
+        default: pnpm check
+      postgres:
+        description: Run gate-postgres, with a Postgres service, instead of gate.
+        type: boolean
+        default: false
+      postgres-image:
+        type: string
+        default: postgres:17-alpine
+      database-url-var:
+        description: Name of the env var that receives the database URL.
+        type: string
+        default: TEST_DATABASE_URL
+      extra-command:
+        description: Runs after check-command, with the database URL set. Skipped when empty.
+        type: string
+        default: ''
+      workflow-path:
+        description: Path, in the caller's checkout, to the workflow to verify.
+        type: string
+        default: .github/workflows/release.yml
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    name: Gate
+    if: ${{ !inputs.postgres }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: wtfalch/ci-templates/.github/actions/release-setup@b8af4e89b8e1265fbd7902a7d792f2f1a9aed20c
+        with:
+          node-version: ${{ inputs.node-version }}
+      - uses: wtfalch/ci-templates/.github/actions/verify-release-shape@d6a20b97c9f05c6b55756d20319507728d223cb8
+        with:
+          workflow-path: ${{ inputs.workflow-path }}
+      - name: Run the check command
+        run: $CHECK_COMMAND
+        env:
+          CHECK_COMMAND: ${{ inputs.check-command }}
+
+  gate-postgres:
+    name: Gate (Postgres)
+    if: ${{ inputs.postgres }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: ${{ inputs.postgres-image }}
+        env:
+          POSTGRES_PASSWORD: package-test-only
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    steps:
+      - uses: wtfalch/ci-templates/.github/actions/release-setup@b8af4e89b8e1265fbd7902a7d792f2f1a9aed20c
+        with:
+          node-version: ${{ inputs.node-version }}
+      - uses: wtfalch/ci-templates/.github/actions/verify-release-shape@d6a20b97c9f05c6b55756d20319507728d223cb8
+        with:
+          workflow-path: ${{ inputs.workflow-path }}
+      - name: Run the check command
+        run: $CHECK_COMMAND
+        env:
+          CHECK_COMMAND: ${{ inputs.check-command }}
+      - name: Run the extra command
+        if: ${{ inputs.extra-command != '' }}
+        run: env "$URL_VAR=$DB_URL" sh -c "$EXTRA_COMMAND"
+        env:
+          URL_VAR: ${{ inputs.database-url-var }}
+          DB_URL: postgres://postgres:package-test-only@127.0.0.1:5432/postgres
+          EXTRA_COMMAND: ${{ inputs.extra-command }}
