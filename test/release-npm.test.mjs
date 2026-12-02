@@ -218,4 +218,40 @@ test('npm-ship-tarball-check-refuses-stray-and-missing-files', () => {
       }),
     );
   });
+
+  const noDist = [{ files: [{ path: 'package.json' }, { path: 'README.md' }, { path: 'LICENSE' }] }];
+  withStubNpm(noDist, (stubDir) => {
+    assert.throws(
+      () =>
+        execFileSync('bash', ['-c', run], {
+          env: { PATH: `${stubDir}:${process.env.PATH}` },
+          stdio: 'ignore',
+        }),
+      'a tarball with no file under dist/ must be refused even when nothing is missing or stray',
+    );
+  });
+});
+
+test('npm-ship-tarball-check-handles-both-npm-pack-json-shapes', () => {
+  const job = publishJob();
+  const tarballCheckStep = job.steps[4];
+  const run = tarballCheckStep.run;
+  const files = [{ path: 'dist/index.js' }, { path: 'package.json' }, { path: 'README.md' }, { path: 'LICENSE' }];
+
+  // npm 11 and earlier: a top-level array.
+  withStubNpm([{ files }], (stubDir) => {
+    execFileSync('bash', ['-c', run], { env: { PATH: `${stubDir}:${process.env.PATH}` }, stdio: 'ignore' });
+  });
+
+  // npm 12+: an object keyed by package name.
+  withStubNpm({ '@wtfalch/example': { files } }, (stubDir) => {
+    execFileSync('bash', ['-c', run], { env: { PATH: `${stubDir}:${process.env.PATH}` }, stdio: 'ignore' });
+  });
+
+  // Neither shape: a clear failure, not a bare property-access crash.
+  withStubNpm({}, (stubDir) => {
+    assert.throws(() =>
+      execFileSync('bash', ['-c', run], { env: { PATH: `${stubDir}:${process.env.PATH}` }, stdio: 'ignore' }),
+    );
+  });
 });

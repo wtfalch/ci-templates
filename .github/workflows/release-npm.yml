@@ -101,12 +101,20 @@ jobs:
         run: |
           set -euo pipefail
           npm pack --dry-run --json --ignore-scripts | node -e '
-            const files = JSON.parse(require("fs").readFileSync(0, "utf8"))[0].files.map((f) => f.path);
+            const parsed = JSON.parse(require("fs").readFileSync(0, "utf8"));
+            const entry = Array.isArray(parsed) ? parsed[0] : Object.values(parsed)[0];
+            if (!entry || !Array.isArray(entry.files)) {
+              console.error("npm pack --json gave an unexpected shape; neither an array nor an object of one package was found");
+              process.exit(1);
+            }
+            const files = entry.files.map((f) => f.path);
             const required = ["package.json", "README.md", "LICENSE"];
             const missing = required.filter((f) => !files.includes(f));
             const stray = files.filter((f) => !f.startsWith("dist/") && !required.includes(f));
+            const hasDist = files.some((f) => f.startsWith("dist/"));
             if (missing.length) { console.error("missing from the tarball:", missing.join(", ")); process.exit(1); }
             if (stray.length) { console.error("unexpected in the tarball:", stray.join(", ")); process.exit(1); }
+            if (!hasDist) { console.error("no files under dist/ in the tarball"); process.exit(1); }
             console.log(`${files.length} files, dist plus package.json, README.md and LICENSE`);
           '
 
