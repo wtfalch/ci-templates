@@ -25,6 +25,17 @@ const RULE_NPM_ID_TOKEN = 'release-npm-job-alone-holds-id-token';
 const RULE_EXACTLY_ONE = 'release-has-exactly-one-gate-and-one-ship-job';
 const RULE_UNKNOWN_KEYS = 'release-refuses-unknown-keys';
 const RULE_JOB_PERMISSIONS = 'release-job-permissions-never-escalate';
+const RULE_JOB_SHAPE_EXCLUSIVE = 'job-refuses-uses-and-steps-together';
+const RULE_REAL_JOB_NO_WITH_OR_SECRETS = 'real-job-refuses-with-and-secrets';
+const RULE_REAL_JOB_NEEDS_GATE = 'real-job-needs-the-gate';
+const RULE_REAL_JOB_RUNS_ON = 'real-job-runs-on-the-runner-label';
+const RULE_REAL_JOB_BOUNDED = 'real-job-is-bounded';
+const RULE_REAL_JOB_CONTENTS_READ_ONLY = 'real-job-holds-contents-read-only';
+const RULE_REAL_JOB_NO_SECRET_IN_ENV = 'real-job-holds-no-secret-in-job-or-top-level-env';
+const RULE_SECRETS_ONLY_IN_TEST_STEP_ENV = 'secrets-sit-only-in-test-step-env';
+const RULE_SECRET_ENV_KEY_EQUALS_NAME = 'secret-env-key-equals-secret-name';
+const RULE_REAL_JOB_STEPS_ALLOWLIST = 'real-job-steps-are-an-allowlist';
+const RULE_REAL_JOB_STEP_KNOWN_KEYS = 'real-job-steps-hold-only-known-keys';
 
 // Replaces one exact, unique substring of the valid fixture and hands back
 // the mutated text, so every test below edits the same known-good starting
@@ -144,7 +155,7 @@ test('secrets-refuse-a-secrets-expression-in-with', () => {
 });
 
 test('ship-job-needs-refuses-a-missing-job', () => {
-  const text = mutate('needs:\n      - gate\n      - build\n', 'needs:\n      - gate\n');
+  const text = mutate('needs:\n      - gate\n      - build\n      - test\n', 'needs:\n      - gate\n      - build\n');
   assertViolation(text, RULE_SHIP_NEEDS_ALL);
 });
 
@@ -387,4 +398,162 @@ test('secrets-refuse-an-expression-in-one-value-even-when-another-value-is-plain
     `    uses: ${GATE_USES}\n    with:\n      a: plain\n      b: "\${{ format('}}', SECRETS.FOO) }}"\n`,
   );
   assertViolation(text, RULE_NO_SECRETS_INHERIT);
+});
+
+test('job-shape-exclusive-refuses-uses-and-steps-together', () => {
+  const text = mutate(`    uses: ${NPM_USES}\n`, `    uses: ${NPM_USES}\n    steps:\n      - run: pnpm check\n`);
+  assertViolation(text, RULE_JOB_SHAPE_EXCLUSIVE);
+});
+
+test('real-job-no-with-or-secrets-refuses-secrets-on-a-job-with-no-uses', () => {
+  const text = mutate(
+    '  build:\n    needs: gate\n',
+    '  build:\n    needs: gate\n    secrets:\n      FOO: ${{ secrets.FOO }}\n',
+  );
+  assertViolation(text, RULE_REAL_JOB_NO_WITH_OR_SECRETS);
+});
+
+test('real-job-no-with-or-secrets-refuses-with-on-a-job-with-no-uses', () => {
+  const text = mutate('  build:\n    needs: gate\n', '  build:\n    needs: gate\n    with:\n      foo: bar\n');
+  assertViolation(text, RULE_REAL_JOB_NO_WITH_OR_SECRETS);
+});
+
+test('real-job-needs-the-gate-refuses-a-real-job-that-does-not-need-it', () => {
+  const text = mutate('  build:\n    needs: gate\n', '  build:\n    needs: other\n');
+  assertViolation(text, RULE_REAL_JOB_NEEDS_GATE);
+});
+
+test('real-job-runs-on-refuses-ubuntu-latest-a-matrix-expression-and-a-list', () => {
+  for (const runsOn of ['ubuntu-latest', '${{ matrix.os }}', '\n      - ubuntu-latest']) {
+    const text = mutate(
+      '    runs-on: puzl-ubuntu-latest\n    timeout-minutes: 10\n',
+      `    runs-on: ${runsOn}\n    timeout-minutes: 10\n`,
+    );
+    assertViolation(text, RULE_REAL_JOB_RUNS_ON);
+  }
+});
+
+test('real-job-bounded-refuses-missing-zero-31-and-an-expression', () => {
+  const missing = mutate('    timeout-minutes: 10\n', '');
+  assertViolation(missing, RULE_REAL_JOB_BOUNDED);
+  for (const timeout of ['0', '31', "${{ vars.TIMEOUT }}"]) {
+    const text = mutate('    timeout-minutes: 10\n', `    timeout-minutes: ${timeout}\n`);
+    assertViolation(text, RULE_REAL_JOB_BOUNDED);
+  }
+});
+
+test('real-job-contents-read-only-refuses-a-permissions-block-with-no-contents-key', () => {
+  const text = mutate('  build:\n    needs: gate\n', '  build:\n    needs: gate\n    permissions: {}\n');
+  assertViolation(text, RULE_REAL_JOB_CONTENTS_READ_ONLY);
+});
+
+test('real-job-contents-read-only-refuses-id-token', () => {
+  const text = mutate(
+    '  build:\n    needs: gate\n',
+    '  build:\n    needs: gate\n    permissions:\n      id-token: write\n',
+  );
+  assertViolation(text, RULE_REAL_JOB_CONTENTS_READ_ONLY);
+});
+
+test('real-job-contents-read-only-refuses-write', () => {
+  const text = mutate(
+    '  build:\n    needs: gate\n',
+    '  build:\n    needs: gate\n    permissions:\n      contents: write\n',
+  );
+  assertViolation(text, RULE_REAL_JOB_CONTENTS_READ_ONLY);
+});
+
+test('real-job-no-secret-in-env-refuses-a-secret-in-top-level-env', () => {
+  const text = mutate(
+    'permissions:\n  contents: read\n\nconcurrency:',
+    'permissions:\n  contents: read\n\nenv:\n  SOME_SECRET: ${{ secrets.SOME_SECRET }}\n\nconcurrency:',
+  );
+  assertViolation(text, RULE_REAL_JOB_NO_SECRET_IN_ENV);
+});
+
+test('real-job-no-secret-in-env-refuses-a-secret-in-a-real-jobs-own-env', () => {
+  const text = mutate(
+    '  build:\n    needs: gate\n',
+    '  build:\n    needs: gate\n    env:\n      SOME_SECRET: ${{ secrets.SOME_SECRET }}\n',
+  );
+  assertViolation(text, RULE_REAL_JOB_NO_SECRET_IN_ENV);
+});
+
+test('secrets-only-in-test-step-env-refuses-a-secret-in-run', () => {
+  const text = mutate('      - run: pnpm install --frozen-lockfile\n', '      - run: echo ${{ secrets.FOO }}\n');
+  assertViolation(text, RULE_SECRETS_ONLY_IN_TEST_STEP_ENV);
+});
+
+test('secrets-only-in-test-step-env-refuses-a-secret-in-with', () => {
+  const text = mutate(
+    '      - run: pnpm check\n',
+    '      - run: pnpm check\n        with:\n          token: ${{ secrets.FOO }}\n',
+  );
+  assertViolation(text, RULE_SECRETS_ONLY_IN_TEST_STEP_ENV);
+});
+
+test('secrets-only-in-test-step-env-refuses-a-secret-in-if', () => {
+  const text = mutate('        if: always()\n', '        if: "${{ secrets.FOO }}"\n');
+  assertViolation(text, RULE_SECRETS_ONLY_IN_TEST_STEP_ENV);
+});
+
+test('secrets-only-in-test-step-env-refuses-a-secret-in-env-of-a-non-test-step', () => {
+  const text = mutate(
+    '      - run: pnpm check\n',
+    '      - run: pnpm check\n        env:\n          FOO: ${{ secrets.FOO }}\n',
+  );
+  assertViolation(text, RULE_SECRETS_ONLY_IN_TEST_STEP_ENV);
+});
+
+test('secrets-only-in-test-step-env-refuses-a-secret-on-a-step-with-uses', () => {
+  const text = mutate(
+    '      - uses: wtfalch/ci-templates/.github/actions/release-setup@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n      - id: real-example\n',
+    "      - uses: wtfalch/ci-templates/.github/actions/release-setup@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n        with:\n          token: ${{ secrets.FOO }}\n      - id: real-example\n",
+  );
+  assertViolation(text, RULE_SECRETS_ONLY_IN_TEST_STEP_ENV);
+});
+
+test('secret-env-key-equals-name-refuses-several-near-misses', () => {
+  const mismatches = [
+    '${{ secrets.OTHER }}',
+    'secrets.NPM_TOKEN',
+    "${{ secrets['NPM_TOKEN'] }}",
+    "${{ format('{0}', secrets.NPM_TOKEN) }}",
+    'prefix ${{ secrets.NPM_TOKEN }} suffix',
+  ];
+  for (const value of mismatches) {
+    const text = mutate('          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}\n', `          NPM_TOKEN: "${value}"\n`);
+    assertViolation(text, RULE_SECRET_ENV_KEY_EQUALS_NAME);
+  }
+});
+
+test('real-job-steps-allowlist-refuses-another-uses-step', () => {
+  const text = mutate('      - run: pnpm check\n', '      - uses: actions/checkout@v4\n');
+  assertViolation(text, RULE_REAL_JOB_STEPS_ALLOWLIST);
+});
+
+test('real-job-steps-allowlist-refuses-a-missing-setup-step', () => {
+  const text = mutate(
+    '      - uses: wtfalch/ci-templates/.github/actions/release-setup@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n      - run: pnpm install --frozen-lockfile\n',
+    '      - run: pnpm install --frozen-lockfile\n',
+  );
+  assertViolation(text, RULE_REAL_JOB_STEPS_ALLOWLIST);
+});
+
+test('real-job-steps-allowlist-refuses-unsafe-run-commands', () => {
+  const badRuns = ['sh -c x', 'node -e x', 'pnpm build && curl x', 'pnpm dlx x', 'pnpm add x', 'pnpm exec curl x'];
+  for (const run of badRuns) {
+    const text = mutate('      - run: pnpm check\n', `      - run: ${run}\n`);
+    assertViolation(text, RULE_REAL_JOB_STEPS_ALLOWLIST);
+  }
+});
+
+test('real-job-steps-known-keys-refuses-an-unknown-step-key', () => {
+  const text = mutate('      - run: pnpm check\n', '      - run: pnpm check\n        continue-on-error: true\n');
+  assertViolation(text, RULE_REAL_JOB_STEP_KNOWN_KEYS);
+});
+
+test('real-job-steps-known-keys-refuses-secrets-in-a-step-name', () => {
+  const text = mutate('      - run: pnpm check\n', '      - name: ${{ secrets.FOO }}\n        run: pnpm check\n');
+  assertViolation(text, RULE_REAL_JOB_STEP_KNOWN_KEYS);
 });
