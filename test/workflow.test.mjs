@@ -126,6 +126,20 @@ test('reader-refuses-duplicate-keys-a-second-document-and-non-ascii', () => {
   }
 });
 
+test('reader-refuses-a-non-list-steps-value', () => {
+  assertThrowsWorkflowError('jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps: {}\n');
+  assertThrowsWorkflowError('jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps: oops\n');
+});
+
+test('reader-refuses-a-blank-step', () => {
+  assertThrowsWorkflowError('jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      -\n');
+});
+
+test('reader-refuses-a-non-mapping-jobs-value', () => {
+  assertThrowsWorkflowError('jobs:\n  - a\n  - b\n');
+  assertThrowsWorkflowError('jobs: hello\n');
+});
+
 test('reader-keeps-timeout-expressions-as-text', () => {
   const withNumber = readWorkflow('jobs:\n  a:\n    runs-on: ubuntu-latest\n    timeout-minutes: 30\n');
   assert.strictEqual(withNumber.jobs.a.timeoutMinutes, 30);

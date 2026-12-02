@@ -51,6 +51,12 @@ function asArray(value) {
   return Array.isArray(value) ? value : [value];
 }
 
+function requireMapping(value, what) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    fail(`${what} must be a mapping`);
+  }
+}
+
 function readTriggers(on) {
   if (typeof on === 'string') return { triggers: [on], pushTags: undefined };
   if (Array.isArray(on)) return { triggers: on, pushTags: undefined };
@@ -64,6 +70,7 @@ function readTriggers(on) {
 }
 
 function readStep(step) {
+  requireMapping(step, 'a step');
   return {
     id: step.id,
     uses: step.uses,
@@ -76,6 +83,10 @@ function readStep(step) {
 }
 
 function readJob(job) {
+  requireMapping(job, 'a job');
+  if (job.steps !== undefined && !Array.isArray(job.steps)) {
+    fail("a job's steps must be a list");
+  }
   return {
     uses: job.uses,
     with: job.with,
@@ -98,8 +109,10 @@ export function readWorkflow(text) {
     fail('a workflow file must be a mapping');
   }
   const { triggers, pushTags } = readTriggers(data.on);
+  const jobsValue = data.jobs ?? {};
+  requireMapping(jobsValue, 'jobs');
   const jobs = {};
-  for (const [jobId, job] of Object.entries(data.jobs ?? {})) {
+  for (const [jobId, job] of Object.entries(jobsValue)) {
     jobs[jobId] = readJob(job);
   }
   return {
