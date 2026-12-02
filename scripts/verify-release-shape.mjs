@@ -30,14 +30,17 @@ const PINNED_USES = new RegExp(
 );
 const TAG_PATTERN = /^[a-z0-9-]*v\*$/;
 const SHIP_IF = "startsWith(github.ref, 'refs/tags/') && github.event_name != 'workflow_dispatch'";
-// True when any `${{ ... }}` expression in the text names the secrets context
-// in any form: dot or bracket access, the bare context, any letter case
-// (GitHub reads context names case-insensitively).
+// True when the text names the secrets context anywhere, in any form (dot
+// access, bracket access, the bare context, any letter case -- GitHub reads
+// context names case-insensitively). This does not first carve out `${{ }}`
+// spans and scan only inside them: an expression can hold a string literal
+// that itself contains the two characters `}}` (GitHub Actions' own
+// `format('{0}}}', ...)` escaping idiom is one way to write one), which ends
+// a naive `${{([\s\S]*?)}}` match before it reaches a `secrets.*` reference
+// later in the same expression. Scanning the whole text for the word has no
+// span to end early inside.
 function readsSecrets(text) {
-  for (const match of text.matchAll(/\$\{\{([\s\S]*?)\}\}/g)) {
-    if (/\bsecrets\b/i.test(match[1])) return true;
-  }
-  return false;
+  return /\bsecrets\b/i.test(text);
 }
 
 const TOP_LEVEL_ALLOWED_KEYS = new Set(['name', 'on', 'permissions', 'concurrency', 'env', 'jobs']);

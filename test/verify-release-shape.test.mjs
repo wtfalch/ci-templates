@@ -342,6 +342,19 @@ test('secrets-refuse-uppercase-bare-and-nested-secrets-in-with', () => {
   assertViolation(nested, RULE_NO_SECRETS_INHERIT);
 });
 
+test('secrets-refuse-a-reference-past-a-literal-double-brace-in-the-same-expression', () => {
+  // A string literal inside the expression can itself contain the two
+  // characters "}}" (GitHub Actions' own format('{0}}}', ...) escaping is
+  // one way to write one). A reader that carves out `${{ ... }}` spans and
+  // stops each one at the first literal `}}` ends the span there, before a
+  // genuine `secrets.*` reference later in the same expression.
+  const text = mutate(
+    `    uses: ${GATE_USES}\n`,
+    `    uses: ${GATE_USES}\n    with:\n      message: "\${{ format('{0}}}', 'x') && secrets.FOO }}"\n`,
+  );
+  assertViolation(text, RULE_NO_SECRETS_INHERIT);
+});
+
 test('cli-exits-one-when-reached-through-a-symlinked-path', () => {
   const brokenText = mutate('permissions:\n  contents: read\n', 'permissions:\n  contents: write\n');
   const dir = mkdtempSync(path.join(tmpdir(), 'verify-link-'));
