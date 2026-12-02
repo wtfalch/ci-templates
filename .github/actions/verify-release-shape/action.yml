@@ -15,7 +15,9 @@ runs:
   steps:
     - name: Install the verifier's dependencies
       shell: bash
-      run: pnpm install --frozen-lockfile --ignore-scripts --prod --dir "${{ github.action_path }}/../../.."
+      run: |
+        corepack enable
+        pnpm install --frozen-lockfile --ignore-scripts --prod --dir "${{ github.action_path }}/../../.."
 
     - name: Verify release.yml shape
       shell: bash

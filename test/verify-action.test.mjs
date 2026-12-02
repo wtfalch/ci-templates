@@ -12,7 +12,7 @@ const ACTION = readAction(ACTION_TEXT);
 
 const VERIFY_RUN = 'node "${{ github.action_path }}/../../../scripts/verify-release-shape.mjs" "$WORKFLOW_PATH"';
 const INSTALL_RUN =
-  'pnpm install --frozen-lockfile --ignore-scripts --prod --dir "${{ github.action_path }}/../../.."';
+  'corepack enable\npnpm install --frozen-lockfile --ignore-scripts --prod --dir "${{ github.action_path }}/../../.."\n';
 
 test('verify-action-runs-the-verifier-on-the-given-path', () => {
   assert.strictEqual(ACTION.using, 'composite');
@@ -38,6 +38,22 @@ test('verify-action-installs-from-the-committed-lockfile-without-scripts', () =>
       `step "${step.name ?? step.id}" must not name a package with a version`,
     );
   }
+});
+
+// A bare `ubuntu-latest` runner does not ship pnpm: this repo's own
+// lint-typecheck.yml template runs `pnpm/action-setup` before every
+// `pnpm install`. The install step has to make pnpm available itself
+// (`corepack enable`, which this repo's package.json needs no
+// `packageManager` field for -- corepack resolves a usable pnpm on its
+// own), or a caller job that does nothing but check out and call this
+// action fails with "pnpm: command not found" before the verifier ever
+// runs.
+test('verify-action-makes-pnpm-available-before-installing', () => {
+  const installStep = ACTION.steps.at(-2);
+  assert.ok(
+    /(^|\n)\s*corepack enable\s*(\n|$)/.test(installStep.run),
+    'the install step must run "corepack enable" before "pnpm install": a runner with no pnpm on PATH would fail here',
+  );
 });
 
 test('verify-action-holds-no-secret-and-no-other-uses', () => {
