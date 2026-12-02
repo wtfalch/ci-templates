@@ -79,7 +79,7 @@ test('deploy-runs-the-command-from-env-and-checks-out-nothing', () => {
   assert.strictEqual(job.steps.length, 1);
   const step = job.steps[0];
 
-  assert.strictEqual(step.run, 'sh -c "$DEPLOY_COMMAND"');
+  assert.strictEqual(step.run, 'bash -eo pipefail -c "$DEPLOY_COMMAND"');
   assert.strictEqual(step.env.DEPLOY_COMMAND, '${{ inputs.deploy-command }}');
   assert.ok(!step.run.includes('inputs.'), 'the run script must not reference inputs.* directly');
   assert.ok(!WORKFLOW_TEXT.includes('actions/checkout'), 'the workflow must not check out any code');
@@ -96,4 +96,24 @@ test('deploy-runs-the-command-from-env-and-checks-out-nothing', () => {
       stdio: 'ignore',
     }),
   );
+});
+
+test('deploy-fails-when-any-part-of-the-command-fails', () => {
+  const job = deployJob();
+  const step = job.steps[0];
+  for (const command of ['false; true', 'false | true', 'true; false']) {
+    assert.throws(
+      () =>
+        execFileSync('bash', ['-c', step.run], {
+          env: { PATH: process.env.PATH, DEPLOY_COMMAND: command },
+          stdio: 'ignore',
+        }),
+      `deploy step must fail on "${command}"`,
+    );
+  }
+  const out = execFileSync('bash', ['-c', step.run], {
+    env: { PATH: process.env.PATH, DEPLOY_COMMAND: 'true && printf ok' },
+    encoding: 'utf8',
+  });
+  assert.strictEqual(out, 'ok');
 });

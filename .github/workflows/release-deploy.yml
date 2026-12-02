@@ -48,7 +48,7 @@ jobs:
       contents: read
     steps:
       - name: deploy
-        run: sh -c "$DEPLOY_COMMAND"
+        run: bash -eo pipefail -c "$DEPLOY_COMMAND"
         env:
           DEPLOY_COMMAND: ${{ inputs.deploy-command }}
           DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}
