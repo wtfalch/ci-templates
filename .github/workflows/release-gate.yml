@@ -69,7 +69,7 @@ jobs:
         with:
           workflow-path: ${{ inputs.workflow-path }}
       - name: Run the check command
-        run: sh -c "$CHECK_COMMAND"
+        run: bash -eo pipefail -c "$CHECK_COMMAND"
         env:
           CHECK_COMMAND: ${{ inputs.check-command }}
 
@@ -100,12 +100,12 @@ jobs:
         with:
           workflow-path: ${{ inputs.workflow-path }}
       - name: Run the check command
-        run: sh -c "$CHECK_COMMAND"
+        run: bash -eo pipefail -c "$CHECK_COMMAND"
         env:
           CHECK_COMMAND: ${{ inputs.check-command }}
       - name: Run the extra command
         if: ${{ inputs.extra-command != '' }}
-        run: env "$URL_VAR=$DB_URL" sh -c "$EXTRA_COMMAND"
+        run: env "$URL_VAR=$DB_URL" bash -eo pipefail -c "$EXTRA_COMMAND"
         env:
           URL_VAR: ${{ inputs.database-url-var }}
           DB_URL: postgres://postgres:package-test-only@127.0.0.1:5432/postgres

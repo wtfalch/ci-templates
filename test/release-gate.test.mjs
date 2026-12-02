@@ -98,7 +98,7 @@ test('gate-with-postgres-runs-a-service-and-the-extra-command', () => {
   assert.deepStrictEqual(checkStep, gate.steps[2]);
 
   assert.strictEqual(extraStep.uses, undefined);
-  assert.strictEqual(extraStep.run, 'env "$URL_VAR=$DB_URL" sh -c "$EXTRA_COMMAND"');
+  assert.strictEqual(extraStep.run, 'env "$URL_VAR=$DB_URL" bash -eo pipefail -c "$EXTRA_COMMAND"');
   assert.notStrictEqual(extraStep.if, undefined, 'the extra-command step must be skippable');
   assert.deepStrictEqual(extraStep.env, {
     URL_VAR: '${{ inputs.database-url-var }}',
@@ -126,5 +126,26 @@ test('check-command-runs-as-one-shell-command', () => {
       encoding: 'utf8',
     });
     assert.strictEqual(out, 'ab c', `job "${jobId}" must run a compound check command with its quoting intact`);
+  }
+});
+
+test('caller-commands-fail-when-any-part-fails', () => {
+  const steps = [
+    ['gate', 'Run the check command', 'CHECK_COMMAND'],
+    ['gate-postgres', 'Run the check command', 'CHECK_COMMAND'],
+    ['gate-postgres', 'Run the extra command', 'EXTRA_COMMAND'],
+  ];
+  for (const [jobId, name, key] of steps) {
+    const step = RAW.jobs[jobId].steps.find((s) => s.name === name);
+    assert.ok(step, `job "${jobId}" must have step "${name}"`);
+    for (const command of ['false; true', 'false | true', 'false && true', 'true; false']) {
+      const env = { PATH: process.env.PATH, URL_VAR: 'TEST_DATABASE_URL', DB_URL: DB_URL, [key]: command };
+      assert.throws(
+        () => execFileSync('bash', ['-c', step.run], { env, stdio: 'ignore' }),
+        `job "${jobId}" step "${name}" must fail on "${command}"`,
+      );
+    }
+    const ok = { PATH: process.env.PATH, URL_VAR: 'TEST_DATABASE_URL', DB_URL: DB_URL, [key]: 'true; true | true' };
+    execFileSync('bash', ['-c', step.run], { env: ok, stdio: 'ignore' });
   }
 });
