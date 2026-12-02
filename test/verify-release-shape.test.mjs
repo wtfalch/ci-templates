@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, unlinkSync } from 'node:fs';
+import { readFileSync, writeFileSync, unlinkSync, mkdtempSync, symlinkSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
@@ -319,5 +320,42 @@ test('cli-exits-one-and-prints-each-violation-on-a-broken-file', () => {
     assert.ok(printedLines.every((line) => line.length > 0));
   } finally {
     unlinkSync(brokenPath);
+  }
+});
+
+test('triggers-refuse-push-keys-other-than-tags', () => {
+  for (const extra of ['branches-ignore:\n      - foo', 'paths:\n      - src/**', 'tags-ignore:\n      - x']) {
+    const text = mutate("  push:\n    tags:\n", `  push:\n    ${extra}\n    tags:\n`);
+    assertViolation(text, RULE_TRIGGERS);
+  }
+});
+
+test('secrets-refuse-uppercase-bare-and-nested-secrets-in-with', () => {
+  for (const value of ['${{ SECRETS.FOO }}', '${{ secrets }}', '${{ Secrets["FOO"] }}']) {
+    const text = mutate(`    uses: ${GATE_USES}\n`, `    uses: ${GATE_USES}\n    with:\n      token: '${value}'\n`);
+    assertViolation(text, RULE_NO_SECRETS_INHERIT);
+  }
+  const nested = mutate(
+    `    uses: ${GATE_USES}\n`,
+    `    uses: ${GATE_USES}\n    with:\n      token:\n        inner: \${{ secrets.FOO }}\n`,
+  );
+  assertViolation(nested, RULE_NO_SECRETS_INHERIT);
+});
+
+test('cli-exits-one-when-reached-through-a-symlinked-path', () => {
+  const brokenText = mutate('permissions:\n  contents: read\n', 'permissions:\n  contents: write\n');
+  const dir = mkdtempSync(path.join(tmpdir(), 'verify-link-'));
+  const link = path.join(dir, 'repo');
+  symlinkSync(path.resolve(path.dirname(SCRIPT_PATH), '..'), link);
+  const brokenPath = path.join(dir, 'broken.yml');
+  writeFileSync(brokenPath, brokenText);
+  try {
+    const result = spawnSync(process.execPath, [path.join(link, 'scripts', 'verify-release-shape.mjs'), brokenPath], {
+      encoding: 'utf8',
+    });
+    assert.strictEqual(result.status, 1);
+    assert.ok(result.stdout.trim().length > 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

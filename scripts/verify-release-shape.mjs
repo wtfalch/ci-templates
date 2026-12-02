@@ -4,7 +4,7 @@
 // `if`, who may hold `id-token: write`, exactly one gate and one ship job,
 // and unknown keys. The rules about a repo's own real jobs and their steps
 // come in a later issue; this one stops at the shape above.
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parseStrictYaml, readWorkflow } from './lib/workflow.mjs';
 
@@ -30,10 +30,15 @@ const PINNED_USES = new RegExp(
 );
 const TAG_PATTERN = /^[a-z0-9-]*v\*$/;
 const SHIP_IF = "startsWith(github.ref, 'refs/tags/') && github.event_name != 'workflow_dispatch'";
-// Matches a GitHub Actions expression that reads the secrets context: dot
-// access (`secrets.NAME`), bracket access (`secrets['NAME']`/`secrets["NAME"]`),
-// or the whole context dumped with `toJSON(secrets)`.
-const SECRETS_EXPRESSION = /\bsecrets\s*[.[]|\btoJSON\s*\(\s*secrets\s*\)/;
+// True when any `${{ ... }}` expression in the text names the secrets context
+// in any form: dot or bracket access, the bare context, any letter case
+// (GitHub reads context names case-insensitively).
+function readsSecrets(text) {
+  for (const match of text.matchAll(/\$\{\{([\s\S]*?)\}\}/g)) {
+    if (/\bsecrets\b/i.test(match[1])) return true;
+  }
+  return false;
+}
 
 const TOP_LEVEL_ALLOWED_KEYS = new Set(['name', 'on', 'permissions', 'concurrency', 'env', 'jobs']);
 const JOB_ALLOWED_KEYS = new Set([
@@ -101,8 +106,10 @@ function checkTriggers(rawOn, violations) {
     return;
   }
 
-  if (Object.hasOwn(pushValue, 'branches')) {
-    violations.push(violation(RULES.triggers, 'trigger "push.branches" is not allowed'));
+  for (const key of Object.keys(pushValue)) {
+    if (key !== 'tags') {
+      violations.push(violation(RULES.triggers, `trigger "push.${key}" is not allowed`));
+    }
   }
 
   const tags = pushValue.tags;
@@ -173,12 +180,8 @@ function checkSecrets(jobId, job, violations) {
     }
   }
 
-  if (job.with && typeof job.with === 'object' && !Array.isArray(job.with)) {
-    for (const [key, value] of Object.entries(job.with)) {
-      if (typeof value === 'string' && SECRETS_EXPRESSION.test(value)) {
-        violations.push(violation(RULES.noSecretsInherit, `job "${jobId}" with."${key}" references the secrets context`));
-      }
-    }
+  if (job.with !== undefined && readsSecrets(JSON.stringify(job.with))) {
+    violations.push(violation(RULES.noSecretsInherit, `job "${jobId}" with references the secrets context`));
   }
 }
 
@@ -319,7 +322,8 @@ export function verifyReleaseShape(text) {
 }
 
 function isMainModule() {
-  return process.argv[1] === fileURLToPath(import.meta.url);
+  if (!process.argv[1]) return false;
+  return realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
 }
 
 if (isMainModule()) {
