@@ -154,6 +154,23 @@ test('npm-ship-picks-the-longest-matching-prefix', () => {
   assert.strictEqual(shorter.output.trim(), ['dir=packages/a', 'name=@x/a', 'version=1.0.0', 'prefix=v'].join('\n'));
 });
 
+test('npm-ship-refuses-a-name-or-version-that-would-forge-an-output', () => {
+  const run = selectStepRun();
+  for (const manifest of [
+    { name: '@x/a\nprefix=evil', version: '1.0.0' },
+    { name: '@x/a', version: '1.0.0\rdir=/' },
+    { name: 42, version: '1.0.0' },
+    { name: '@x/a' },
+  ]) {
+    const dir = mkdtempSync(path.join(tmpdir(), 'packages-'));
+    writePackageDir(dir, 'packages/a', manifest);
+    const result = runSelectStep(run, { packages: 'v packages/a', ref: 'v1.0.0', cwd: dir });
+    assert.notStrictEqual(result.status, 0, `${JSON.stringify(manifest)} must be refused`);
+    assert.strictEqual(result.output, '', 'nothing is written to GITHUB_OUTPUT');
+    assert.ok(result.stderr.includes('packages/a/package.json'), result.stderr);
+  }
+});
+
 test('npm-ship-refuses-a-tag-no-line-matches', () => {
   const run = selectStepRun();
   const result = runSelectStep(run, { packages: 'v packages/a', ref: 'other-v1.0.0' });

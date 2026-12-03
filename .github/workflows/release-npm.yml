@@ -126,6 +126,15 @@ jobs:
             process.exit(1);
           }
           const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+          // Each value becomes one GITHUB_OUTPUT line, so a line break in it
+          // would write an output of its own.
+          for (const field of ['name', 'version']) {
+            const value = manifest[field];
+            if (typeof value !== 'string' || value === '' || /[\r\n]/.test(value)) {
+              console.error(`${manifestPath}: "${field}" must be a non-empty string on one line`);
+              process.exit(1);
+            }
+          }
           const output = [`dir=${best.dir}`, `name=${manifest.name}`, `version=${manifest.version}`, `prefix=${best.prefix}`];
           fs.appendFileSync(process.env.GITHUB_OUTPUT, output.join('\n') + '\n');
           NODE_SCRIPT
