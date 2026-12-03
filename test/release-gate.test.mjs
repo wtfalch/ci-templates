@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync, mkdtempSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { readWorkflow, parseStrictYaml } from '../scripts/lib/workflow.mjs';
 
 const WORKFLOW_PATH = fileURLToPath(new URL('../.github/workflows/release-gate.yml', import.meta.url));
@@ -10,9 +12,23 @@ const WORKFLOW_TEXT = readFileSync(WORKFLOW_PATH, 'utf8');
 const WORKFLOW = readWorkflow(WORKFLOW_TEXT);
 const RAW = parseStrictYaml(WORKFLOW_TEXT);
 
+const NPM_WORKFLOW_PATH = fileURLToPath(new URL('../.github/workflows/release-npm.yml', import.meta.url));
+const NPM_WORKFLOW = readWorkflow(readFileSync(NPM_WORKFLOW_PATH, 'utf8'));
+
+const ACTION_PATH = fileURLToPath(
+  new URL('../.github/actions/verify-release-shape/action.yml', import.meta.url),
+);
+// Resolved the same way the pinned action resolves
+// "${{ github.action_path }}/../../../scripts/verify-release-shape.mjs":
+// relative to the action's own directory.
+const VERIFY_SHAPE_SCRIPT_PATH = path.join(path.dirname(ACTION_PATH), '..', '..', '..', 'scripts', 'verify-release-shape.mjs');
+
+const RELEASE_FIXTURE_PATH = fileURLToPath(new URL('./fixtures/release-valid.yml', import.meta.url));
+
 const RELEASE_SETUP_PATTERN = /^wtfalch\/ci-templates\/\.github\/actions\/release-setup@[0-9a-f]{40}$/;
 const VERIFY_SHAPE_PATTERN = /^wtfalch\/ci-templates\/\.github\/actions\/verify-release-shape@[0-9a-f]{40}$/;
 const DB_URL = 'postgres://postgres:package-test-only@127.0.0.1:5432/postgres';
+const PINNED_COMMIT = '012e3c93e42b6b05ce9744319bbbc7058313259d';
 
 function rawInputs() {
   const on = RAW.on;
@@ -214,4 +230,56 @@ test('caller-commands-fail-when-any-part-fails', () => {
     const ok = { PATH: process.env.PATH, URL_VAR: 'TEST_DATABASE_URL', DB_URL: DB_URL, [key]: 'true; true | true' };
     execFileSync('bash', ['-c', step.run], { env: ok, stdio: 'ignore' });
   }
+});
+
+test('gate-verify-pin-names-one-commit-in-both-jobs', () => {
+  const gate = WORKFLOW.jobs.gate;
+  const gatePostgres = WORKFLOW.jobs['gate-postgres'];
+
+  const gateVerifyStep = gate.steps.find((s) => VERIFY_SHAPE_PATTERN.test(s.uses ?? ''));
+  const gatePostgresVerifyStep = gatePostgres.steps.find((s) => VERIFY_SHAPE_PATTERN.test(s.uses ?? ''));
+  assert.ok(gateVerifyStep, 'job "gate" must have a verify-release-shape step');
+  assert.ok(gatePostgresVerifyStep, 'job "gate-postgres" must have a verify-release-shape step');
+
+  const [, gateSha] = gateVerifyStep.uses.split('@');
+  const [, gatePostgresSha] = gatePostgresVerifyStep.uses.split('@');
+  assert.strictEqual(gateSha, PINNED_COMMIT);
+  assert.strictEqual(gatePostgresSha, PINNED_COMMIT);
+});
+
+test('gate-verify-pin-matches-release-setup-pin', () => {
+  const gate = WORKFLOW.jobs.gate;
+  const gatePostgres = WORKFLOW.jobs['gate-postgres'];
+  const npmPublish = NPM_WORKFLOW.jobs.publish;
+
+  const shasIn = (job) =>
+    job.steps
+      .filter((s) => RELEASE_SETUP_PATTERN.test(s.uses ?? '') || VERIFY_SHAPE_PATTERN.test(s.uses ?? ''))
+      .map((s) => s.uses.split('@')[1]);
+
+  const allShas = [...shasIn(gate), ...shasIn(gatePostgres), ...shasIn(npmPublish)];
+  assert.ok(allShas.length >= 5, 'expected the two gate jobs and the npm publish job to name five pinned actions');
+  for (const sha of allShas) {
+    assert.strictEqual(sha, allShas[0], 'release-gate.yml and release-npm.yml must pin every action to the same commit');
+  }
+});
+
+test('gate-verifies-the-new-rules-through-its-own-pin', () => {
+  const baseText = readFileSync(RELEASE_FIXTURE_PATH, 'utf8');
+  const withHouseTag = baseText.replace("      - 'v*'\n", "      - 'v*'\n      - 'house-v*'\n");
+  assert.notStrictEqual(withHouseTag, baseText, 'the fixture must declare "- \'v*\'" under on.push.tags exactly once');
+  const withPackageA = withHouseTag.replace('packages/example', 'packages/a');
+  assert.notStrictEqual(withPackageA, withHouseTag, 'the fixture must name "packages/example" exactly once');
+
+  const dir = mkdtempSync(path.join(tmpdir(), 'release-gate-pin-'));
+  const fixturePath = path.join(dir, 'release.yml');
+  writeFileSync(fixturePath, withPackageA);
+
+  const result = spawnSync(process.execPath, [VERIFY_SHAPE_SCRIPT_PATH, fixturePath], { encoding: 'utf8' });
+  assert.strictEqual(result.status, 1, result.stderr);
+  const lines = result.stdout.trim().split('\n');
+  assert.ok(
+    lines.some((line) => line.startsWith('release-every-tag-pattern-has-a-packages-line:')),
+    `expected a "release-every-tag-pattern-has-a-packages-line" violation, got ${JSON.stringify(lines)}`,
+  );
 });
