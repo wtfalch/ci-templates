@@ -420,12 +420,12 @@ test('npm-ship-tarball-check-reads-the-tarball-file-list', () => {
   const run = tarballCheckStepRun().run;
 
   const complete = makeTarball(COMPLETE_ENTRIES);
-  const out = execFileSync('bash', ['-c', run], { env: { PATH: process.env.PATH, TARBALL: complete }, encoding: 'utf8' });
+  const out = execFileSync('bash', ['-c', run], { env: { PATH: process.env.PATH, PKG_NAME: '@x/example', PKG_VERSION: '1.0.0', TARBALL: complete }, encoding: 'utf8' });
   assert.strictEqual(out.trim(), '4 files, dist plus package.json, README.md and LICENSE');
 
   const withStray = makeTarball({ ...COMPLETE_ENTRIES, 'src/index.ts': 'x' });
   assert.throws(
-    () => execFileSync('bash', ['-c', run], { env: { PATH: process.env.PATH, TARBALL: withStray }, stdio: 'pipe' }),
+    () => execFileSync('bash', ['-c', run], { env: { PATH: process.env.PATH, PKG_NAME: '@x/example', PKG_VERSION: '1.0.0', TARBALL: withStray }, stdio: 'pipe' }),
     (err) => err.stderr.toString().includes('unexpected in the tarball: src/index.ts'),
   );
 
@@ -435,7 +435,7 @@ test('npm-ship-tarball-check-reads-the-tarball-file-list', () => {
     'dist/index.js': COMPLETE_ENTRIES['dist/index.js'],
   });
   assert.throws(
-    () => execFileSync('bash', ['-c', run], { env: { PATH: process.env.PATH, TARBALL: noReadme }, stdio: 'pipe' }),
+    () => execFileSync('bash', ['-c', run], { env: { PATH: process.env.PATH, PKG_NAME: '@x/example', PKG_VERSION: '1.0.0', TARBALL: noReadme }, stdio: 'pipe' }),
     (err) => err.stderr.toString().includes('missing from the tarball: README.md'),
   );
 
@@ -445,7 +445,7 @@ test('npm-ship-tarball-check-reads-the-tarball-file-list', () => {
     LICENSE: COMPLETE_ENTRIES.LICENSE,
   });
   assert.throws(
-    () => execFileSync('bash', ['-c', run], { env: { PATH: process.env.PATH, TARBALL: noDist }, stdio: 'pipe' }),
+    () => execFileSync('bash', ['-c', run], { env: { PATH: process.env.PATH, PKG_NAME: '@x/example', PKG_VERSION: '1.0.0', TARBALL: noDist }, stdio: 'pipe' }),
     (err) => err.stderr.toString().includes('no files under dist/ in the tarball'),
   );
 
@@ -460,7 +460,7 @@ test('npm-ship-tarball-check-reads-the-tarball-file-list', () => {
   const withOutside = path.join(mkdtempSync(path.join(tmpdir(), 'tarball-other-out-')), 'release.tgz');
   execFileSync('tar', ['-czf', withOutside, 'package', 'other'], { cwd: outsideDir });
   assert.throws(
-    () => execFileSync('bash', ['-c', run], { env: { PATH: process.env.PATH, TARBALL: withOutside }, stdio: 'pipe' }),
+    () => execFileSync('bash', ['-c', run], { env: { PATH: process.env.PATH, PKG_NAME: '@x/example', PKG_VERSION: '1.0.0', TARBALL: withOutside }, stdio: 'pipe' }),
     (err) => err.stderr.toString().includes('unexpected in the tarball: other/evil.js'),
   );
 });
@@ -476,7 +476,7 @@ test('npm-ship-tarball-check-refuses-a-workspace-range', () => {
     });
     const tarball = makeTarball({ ...COMPLETE_ENTRIES, 'package.json': manifest });
     assert.throws(
-      () => execFileSync('bash', ['-c', run], { env: { PATH: process.env.PATH, TARBALL: tarball }, stdio: 'pipe' }),
+      () => execFileSync('bash', ['-c', run], { env: { PATH: process.env.PATH, PKG_NAME: '@x/example', PKG_VERSION: '1.0.0', TARBALL: tarball }, stdio: 'pipe' }),
       (err) => {
         const stderr = err.stderr.toString();
         return stderr.includes('workspace:^0.19.0') && stderr.includes('@wtfalch/authz');
@@ -491,7 +491,7 @@ test('npm-ship-tarball-check-refuses-a-workspace-range', () => {
     peerDependencies: { '@wtfalch/authz': '^0.19.0' },
   });
   const tarball = makeTarball({ ...COMPLETE_ENTRIES, 'package.json': manifest });
-  execFileSync('bash', ['-c', run], { env: { PATH: process.env.PATH, TARBALL: tarball }, stdio: 'ignore' });
+  execFileSync('bash', ['-c', run], { env: { PATH: process.env.PATH, PKG_NAME: '@x/example', PKG_VERSION: '1.0.0', TARBALL: tarball }, stdio: 'ignore' });
 });
 
 test('npm-ship-no-longer-reads-npm-pack-json', () => {
@@ -540,4 +540,28 @@ test('npm-ship-build-command-fails-when-any-part-fails', () => {
     encoding: 'utf8',
   });
   assert.strictEqual(out, 'ab c');
+});
+
+test('npm-ship-tarball-check-refuses-a-manifest-that-is-not-the-picked-package', () => {
+  const run = tarballCheckStepRun().run;
+  const step = tarballCheckStepRun();
+  assert.strictEqual(step.env.PKG_NAME, '${{ steps.pkg.outputs.name }}');
+  assert.strictEqual(step.env.PKG_VERSION, '${{ steps.pkg.outputs.version }}');
+
+  const tarball = makeTarball(COMPLETE_ENTRIES);
+  for (const [name, version] of [
+    ['@x/other', '1.0.0'],
+    ['@x/example', '1.0.1'],
+    ['', ''],
+  ]) {
+    assert.throws(
+      () =>
+        execFileSync('bash', ['-c', run], {
+          env: { PATH: process.env.PATH, PKG_NAME: name, PKG_VERSION: version, TARBALL: tarball },
+          stdio: 'pipe',
+        }),
+      (err) => err.stderr.toString().includes('the tarball holds @x/example@1.0.0'),
+      `${name}@${version} must be refused`,
+    );
+  }
 });

@@ -216,6 +216,10 @@ jobs:
             process.exit(1);
           }
           const manifest = JSON.parse(process.env.MANIFEST);
+          if (!process.env.PKG_NAME || manifest.name !== process.env.PKG_NAME || manifest.version !== process.env.PKG_VERSION) {
+            console.error(`the tarball holds ${manifest.name}@${manifest.version}, not ${process.env.PKG_NAME}@${process.env.PKG_VERSION}`);
+            process.exit(1);
+          }
           for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
             const deps = manifest[field];
             if (!deps || typeof deps !== 'object') continue;
@@ -230,6 +234,8 @@ jobs:
           NODE_SCRIPT
         env:
           TARBALL: ${{ steps.pack.outputs.tarball }}
+          PKG_NAME: ${{ steps.pkg.outputs.name }}
+          PKG_VERSION: ${{ steps.pkg.outputs.version }}
 
       - name: publish
         run: |
