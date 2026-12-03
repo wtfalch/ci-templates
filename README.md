@@ -123,6 +123,8 @@ publishes. The job picks the line whose prefix the pushed tag starts with
 (the longest one, when more than one matches), and builds, checks and
 publishes that directory.
 
+`release-npm.yml` packs the package with `pnpm pack`, checks that tarball, and publishes that file.
+
 ### `release-deploy.yml`
 
 | Input | Default |
