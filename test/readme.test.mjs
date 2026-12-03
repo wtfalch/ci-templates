@@ -31,6 +31,33 @@ test('readme-release-example-passes-the-verifier', () => {
   assert.deepStrictEqual(verifyReleaseShape(text), []);
 });
 
+// The README tells a deploying repo to "swap the `ship` job for
+// `release-deploy.yml`" but never shows the swap, so a reader keeps the npm
+// job's `permissions: {contents: read, id-token: write}` and gets no
+// `with: deploy-command` or `secrets: DEPLOY_TOKEN` -- a file the gate
+// refuses (`id-token` on a job that doesn't call release-npm.yml) or, once
+// that's fixed by hand, one GitHub refuses at run time (`deploy-command` is
+// required). This holds the swap to a fenced example spliced into the main
+// one in place of its `ship:` job, so the two can never drift apart.
+test('readme-deploy-swap-example-passes-the-verifier', () => {
+  const baseBlocks = fencedBlocks('yaml release');
+  assert.strictEqual(baseBlocks.length, 1, 'README must hold exactly one ```yaml release fenced block');
+  const deployBlocks = fencedBlocks('yaml release-deploy-ship');
+  assert.strictEqual(
+    deployBlocks.length,
+    1,
+    'README must hold exactly one ```yaml release-deploy-ship fenced block showing the full ship-job swap',
+  );
+
+  const base = baseBlocks[0];
+  const shipStart = base.indexOf('\n  ship:');
+  assert.ok(shipStart !== -1, 'the ```yaml release example must hold a "  ship:" job to splice the swap into');
+
+  const deployed = base.slice(0, shipStart) + '\n' + deployBlocks[0];
+  const text = deployed.replaceAll('<sha>', SHA);
+  assert.deepStrictEqual(verifyReleaseShape(text), []);
+});
+
 // The README's own convention for showing a workflow_call input's default:
 // a required input (no "default" key at all) reads "required"; an empty
 // string default reads "''"; anything else reads its plain string form.

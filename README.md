@@ -52,8 +52,23 @@ jobs:
     uses: wtfalch/ci-templates/.github/workflows/release-npm.yml@<sha>
 ```
 
-Swap the `ship` job for `release-deploy.yml` (below) in a repo that deploys
-instead of publishing to npm.
+A repo that deploys instead of publishing to npm swaps the `ship` job for
+this one -- dropping the npm job's `permissions:` override (a deploy job
+needs none of its own) and passing the deploy command and, if the deploy
+needs one, the token exactly this way:
+
+```yaml release-deploy-ship
+  ship:
+    needs:
+      - gate
+      - build
+    if: startsWith(github.ref, 'refs/tags/') && github.event_name != 'workflow_dispatch'
+    uses: wtfalch/ci-templates/.github/workflows/release-deploy.yml@<sha>
+    with:
+      deploy-command: 'curl -fsS -X POST "$APP_DEPLOY_URL" -H "Authorization: Bearer $DEPLOY_TOKEN"'
+    secrets:
+      DEPLOY_TOKEN: ${{ secrets.DEPLOY_TOKEN }}
+```
 
 ## Pinning `<sha>`
 
