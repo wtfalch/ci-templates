@@ -101,8 +101,9 @@ picks up a pinned SHA here like any other action.
 | `workflow-path` | `.github/workflows/release.yml` |
 
 Set `postgres: true` to run `gate-postgres` (a Postgres service, plus
-`extra-command` after the check command, with the database URL in the env
-var `database-url-var` names) instead of the plain `gate` job.
+`extra-command` after the check command) instead of the plain `gate` job.
+`check-command` and `extra-command` both run with the database URL, in the
+env var `database-url-var` names.
 
 ### `release-npm.yml`
 

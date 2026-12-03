@@ -13,9 +13,10 @@ name: Release gate
 #     uses: wtfalch/ci-templates/.github/workflows/release-gate.yml@<sha>
 #
 # `gate` runs the check command alone. `gate-postgres` runs it with a
-# Postgres service and, after it, an extra command with the database URL
-# in its env; a caller sets `postgres: true` to run that one instead. The
-# two jobs are mutually exclusive by `if`, so exactly one of them runs.
+# Postgres service and the database URL in its env, then, after it, an
+# extra command with the same URL in its own env; a caller sets
+# `postgres: true` to run that one instead. The two jobs are mutually
+# exclusive by `if`, so exactly one of them runs.
 
 on:
   workflow_call:
@@ -100,9 +101,11 @@ jobs:
         with:
           workflow-path: ${{ inputs.workflow-path }}
       - name: Run the check command
-        run: bash -eo pipefail -c "$CHECK_COMMAND"
+        run: env "$URL_VAR=$DB_URL" bash -eo pipefail -c "$CHECK_COMMAND"
         env:
           CHECK_COMMAND: ${{ inputs.check-command }}
+          URL_VAR: ${{ inputs.database-url-var }}
+          DB_URL: postgres://postgres:package-test-only@127.0.0.1:5432/postgres
       - name: Run the extra command
         if: ${{ inputs.extra-command != '' }}
         run: env "$URL_VAR=$DB_URL" bash -eo pipefail -c "$EXTRA_COMMAND"
