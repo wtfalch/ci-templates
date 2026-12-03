@@ -29,6 +29,8 @@ const RULES = {
   secretEnvKeyEqualsName: 'secret-env-key-equals-secret-name',
   realJobStepsAllowlist: 'real-job-steps-are-an-allowlist',
   realJobStepKnownKeys: 'real-job-steps-hold-only-known-keys',
+  everyTagHasPackagesLine: 'release-every-tag-pattern-has-a-packages-line',
+  shipNamesPackages: 'release-ship-names-its-packages',
 };
 
 function escapeRegExp(text) {
@@ -422,6 +424,62 @@ function checkShipJob(jobs, violations) {
   }
 }
 
+// The first field of each non-blank line of a release-npm.yml job's
+// `with.packages`: the tag prefixes it declares, in file order. A value
+// that is not a string, or a line that does not hold exactly two fields,
+// contributes no prefix here -- shape errors in `packages` are the called
+// workflow's own job to refuse at run time; this check only relates the
+// prefixes to the tag patterns above them.
+function packagesPrefixes(value) {
+  if (typeof value !== 'string') return [];
+  return value
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0)
+    .map((line) => line.split(/\s+/))
+    .filter((fields) => fields.length === 2)
+    .map((fields) => fields[0]);
+}
+
+function tagPatternsOf(rawOn) {
+  if (!rawOn || typeof rawOn !== 'object' || Array.isArray(rawOn)) return [];
+  const pushValue = rawOn.push;
+  if (!pushValue || typeof pushValue !== 'object' || Array.isArray(pushValue)) return [];
+  const tags = pushValue.tags;
+  if (tags === undefined) return [];
+  return Array.isArray(tags) ? tags : [tags];
+}
+
+// Every tag pattern a release.yml declares has to reach a package: the
+// release-npm.yml job's `with.packages` must hold a line whose prefix is
+// exactly what the pattern is before its trailing `*`. A release-deploy
+// ship job deploys, not publishes, so it is never asked for `packages`.
+function checkPackagesCoverage(jobs, rawOn, violations) {
+  const tagList = tagPatternsOf(rawOn).filter((tag) => typeof tag === 'string' && TAG_PATTERN.test(tag));
+
+  for (const [jobId, job] of Object.entries(jobs)) {
+    if (!usesTemplate(job, 'release-npm.yml')) continue;
+
+    const withValue = job.with;
+    const packagesValue = withValue && typeof withValue === 'object' ? withValue.packages : undefined;
+    const prefixes = packagesPrefixes(packagesValue);
+
+    if (prefixes.length === 0) {
+      violations.push(violation(RULES.shipNamesPackages, `job "${jobId}" calling release-npm.yml must set "with.packages"`));
+      continue;
+    }
+
+    for (const tag of tagList) {
+      const covered = prefixes.some((prefix) => tag.startsWith(prefix) && tag.slice(prefix.length) === '*');
+      if (!covered) {
+        violations.push(
+          violation(RULES.everyTagHasPackagesLine, `tag pattern "${tag}" has no line in job "${jobId}"'s "with.packages" covering it`),
+        );
+      }
+    }
+  }
+}
+
 // A job's own `permissions:` block replaces the workflow's top-level value
 // for that job (GitHub Actions does not merge the two), so a job that sets
 // one has to be checked on its own against the same "no write, no id-token
@@ -540,6 +598,7 @@ export function verifyReleaseShape(text) {
   checkShipJob(workflow.jobs, violations);
   checkJobPermissions(workflow.jobs, violations);
   checkExactlyOneGateAndShip(workflow.jobs, violations);
+  checkPackagesCoverage(workflow.jobs, raw.on, violations);
   checkUnknownKeys(Object.keys(raw), workflow.jobs, violations);
 
   return violations;

@@ -50,6 +50,9 @@ jobs:
       contents: read
       id-token: write
     uses: wtfalch/ci-templates/.github/workflows/release-npm.yml@<sha>
+    with:
+      packages: |
+        v packages/example
 ```
 
 A repo that deploys instead of publishing to npm swaps the `ship` job for
@@ -112,9 +115,13 @@ env var `database-url-var` names.
 | --- | --- |
 | `runner` | `puzl-ubuntu-latest` |
 | `node-version` | `22` |
-| `find-package-script` | `.github/scripts/find-publishable-package.mjs` |
-| `tag-prefix` | `v` |
+| `packages` | `required` |
 | `build-command` | `pnpm build` |
+
+`packages` is one `<tag-prefix> <package-dir>` line per package this repo
+publishes. The job picks the line whose prefix the pushed tag starts with
+(the longest one, when more than one matches), and builds, checks and
+publishes that directory.
 
 ### `release-deploy.yml`
 

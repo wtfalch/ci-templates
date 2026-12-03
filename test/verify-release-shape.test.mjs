@@ -36,6 +36,8 @@ const RULE_SECRETS_ONLY_IN_TEST_STEP_ENV = 'secrets-sit-only-in-test-step-env';
 const RULE_SECRET_ENV_KEY_EQUALS_NAME = 'secret-env-key-equals-secret-name';
 const RULE_REAL_JOB_STEPS_ALLOWLIST = 'real-job-steps-are-an-allowlist';
 const RULE_REAL_JOB_STEP_KNOWN_KEYS = 'real-job-steps-hold-only-known-keys';
+const RULE_EVERY_TAG_HAS_PACKAGES_LINE = 'release-every-tag-pattern-has-a-packages-line';
+const RULE_SHIP_NAMES_PACKAGES = 'release-ship-names-its-packages';
 
 // Replaces one exact, unique substring of the valid fixture and hands back
 // the mutated text, so every test below edits the same known-good starting
@@ -83,7 +85,8 @@ test('triggers-refuse-a-tag-pattern-with-no-leading-v-star', () => {
 });
 
 test('triggers-accept-a-prefixed-tag-pattern', () => {
-  const text = mutate("      - 'v*'\n", "      - 'authz-store-v*'\n");
+  let text = mutate("      - 'v*'\n", "      - 'authz-store-v*'\n");
+  text = text.replace('        v packages/example\n', '        authz-store-v packages/example\n');
   assert.deepStrictEqual(verifyReleaseShape(text), []);
 });
 
@@ -631,4 +634,39 @@ test('called-job-refuses-env', () => {
     '  gate:\n    env:\n      X: ${{ secrets.A }}\n    uses: ',
   );
   assertViolation(text, RULE_REAL_JOB_NO_SECRET_IN_ENV);
+});
+
+test('verifier-refuses-a-tag-pattern-no-packages-line-covers', () => {
+  const withHouseTag = mutate("      - 'v*'\n", "      - 'v*'\n      - 'house-v*'\n");
+  assertViolation(withHouseTag, RULE_EVERY_TAG_HAS_PACKAGES_LINE);
+
+  const withBothLines = withHouseTag.replace(
+    '        v packages/example\n',
+    '        v packages/example\n        house-v packages/house\n',
+  );
+  assert.deepStrictEqual(verifyReleaseShape(withBothLines), []);
+});
+
+test('verifier-refuses-a-release-npm-job-with-no-packages', () => {
+  const noWith = mutate('    with:\n      packages: |\n        v packages/example\n', '');
+  assertViolation(noWith, RULE_SHIP_NAMES_PACKAGES);
+
+  const emptyPackages = mutate('      packages: |\n        v packages/example\n', "      packages: ''\n");
+  assertViolation(emptyPackages, RULE_SHIP_NAMES_PACKAGES);
+
+  const deployShip = mutate(NPM_USES, DEPLOY_USES);
+  assert.deepStrictEqual(
+    verifyReleaseShape(deployShip).filter((v) => v.startsWith(`${RULE_SHIP_NAMES_PACKAGES}:`)),
+    [],
+    'a release-deploy ship job must never be asked for packages',
+  );
+});
+
+test('verifier-accepts-several-prefixed-tag-patterns', () => {
+  const withAuthzTag = mutate("      - 'v*'\n", "      - 'v*'\n      - 'authz-store-v*'\n");
+  const withBothLines = withAuthzTag.replace(
+    '        v packages/example\n',
+    '        v packages/example\n        authz-store-v packages/authz-store\n',
+  );
+  assert.deepStrictEqual(verifyReleaseShape(withBothLines), []);
 });

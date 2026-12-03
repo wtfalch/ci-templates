@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync, mkdtempSync, chmodSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, chmodSync, existsSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -31,6 +31,32 @@ function publishJob() {
   const job = WORKFLOW.jobs.publish;
   assert.ok(job, 'job "publish" must exist');
   return job;
+}
+
+function selectStepRun() {
+  const step = publishJob().steps.find((s) => s.id === 'pkg');
+  assert.ok(step, 'job "publish" must have the select step (id "pkg")');
+  return step.run;
+}
+
+// Runs the select step's own run text under bash, in a temp directory
+// (or the given one, already holding the package directories it reads),
+// with PACKAGES and GITHUB_REF_NAME set as the workflow sets them and a
+// real GITHUB_OUTPUT file. Never throws: callers read `status`.
+function runSelectStep(run, { packages, ref, cwd } = {}) {
+  const dir = cwd ?? mkdtempSync(path.join(tmpdir(), 'select-'));
+  const outputPath = path.join(mkdtempSync(path.join(tmpdir(), 'gho-')), 'output');
+  const env = { PATH: process.env.PATH, GITHUB_OUTPUT: outputPath };
+  if (packages !== undefined) env.PACKAGES = packages;
+  if (ref !== undefined) env.GITHUB_REF_NAME = ref;
+  const result = spawnSync('bash', ['-c', run], { cwd: dir, env, encoding: 'utf8' });
+  const output = existsSync(outputPath) ? readFileSync(outputPath, 'utf8') : '';
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr, output, dir };
+}
+
+function writePackageDir(root, dir, manifest) {
+  mkdirSync(path.join(root, dir), { recursive: true });
+  writeFileSync(path.join(root, dir, 'package.json'), JSON.stringify(manifest));
 }
 
 test('npm-ship-is-callable-only', () => {
@@ -67,15 +93,15 @@ test('npm-ship-holds-id-token-and-no-secret', () => {
 test('npm-ship-steps-run-in-this-order', () => {
   const job = publishJob();
   assert.strictEqual(job.steps.length, 7);
-  const [setupStep, findPackageStep, buildStep, tagCheckStep, npmUpgradeStep, tarballCheckStep, publishStep] =
+  const [setupStep, selectStep, buildStep, tagCheckStep, npmUpgradeStep, tarballCheckStep, publishStep] =
     job.steps;
 
   assert.match(setupStep.uses, RELEASE_SETUP_PATTERN);
   assert.strictEqual(setupStep.with['registry-url'], 'https://registry.npmjs.org');
 
-  assert.strictEqual(findPackageStep.uses, undefined);
-  assert.ok(typeof findPackageStep.run === 'string' && findPackageStep.run.length > 0);
-  assert.strictEqual(findPackageStep.id, 'pkg');
+  assert.strictEqual(selectStep.uses, undefined);
+  assert.ok(typeof selectStep.run === 'string' && selectStep.run.length > 0);
+  assert.strictEqual(selectStep.id, 'pkg');
 
   assert.strictEqual(buildStep.uses, undefined);
   assert.ok(typeof buildStep.run === 'string' && buildStep.run.length > 0);
@@ -91,6 +117,73 @@ test('npm-ship-steps-run-in-this-order', () => {
 
   assert.strictEqual(publishStep.uses, undefined);
   assert.ok(publishStep.run.includes('npm publish'));
+});
+
+test('npm-ship-takes-packages-and-no-find-script-or-tag-prefix', () => {
+  const inputs = rawInputs();
+  assert.ok(inputs.packages, 'release-npm.yml must declare a "packages" input');
+  assert.strictEqual(inputs.packages.type, 'string');
+  assert.strictEqual(Object.hasOwn(inputs.packages, 'default'), false, '"packages" must have no default');
+  assert.strictEqual(inputs.packages.required, true);
+  assert.ok(!('find-package-script' in inputs), 'release-npm.yml must no longer declare "find-package-script"');
+  assert.ok(!('tag-prefix' in inputs), 'release-npm.yml must no longer declare "tag-prefix"');
+
+  for (const step of publishJob().steps) {
+    if (typeof step.run !== 'string') continue;
+    assert.ok(!/\bnode\s+"\$\w+"/.test(step.run), 'no step may run node on a path named by an env var');
+  }
+});
+
+test('npm-ship-picks-the-longest-matching-prefix', () => {
+  const run = selectStepRun();
+  const dir = mkdtempSync(path.join(tmpdir(), 'packages-'));
+  writePackageDir(dir, 'packages/a', { name: '@x/a', version: '1.0.0' });
+  writePackageDir(dir, 'packages/b', { name: '@x/b', version: '1.0.0' });
+  const packages = 'v packages/a\nvv packages/b';
+
+  const longer = runSelectStep(run, { packages, ref: 'vv1.0.0', cwd: dir });
+  assert.strictEqual(longer.status, 0, longer.stderr);
+  assert.strictEqual(longer.output.trim(), ['dir=packages/b', 'name=@x/b', 'version=1.0.0', 'prefix=vv'].join('\n'));
+
+  const shorter = runSelectStep(run, { packages, ref: 'v1.0.0', cwd: dir });
+  assert.strictEqual(shorter.status, 0, shorter.stderr);
+  assert.strictEqual(shorter.output.trim(), ['dir=packages/a', 'name=@x/a', 'version=1.0.0', 'prefix=v'].join('\n'));
+});
+
+test('npm-ship-refuses-a-tag-no-line-matches', () => {
+  const run = selectStepRun();
+  const result = runSelectStep(run, { packages: 'v packages/a', ref: 'other-v1.0.0' });
+  assert.notStrictEqual(result.status, 0);
+  assert.ok(result.stderr.includes('other-v1.0.0'), result.stderr);
+});
+
+test('npm-ship-refuses-a-malformed-packages-input', () => {
+  const run = selectStepRun();
+
+  assert.notStrictEqual(runSelectStep(run, { packages: '', ref: 'v1.0.0' }).status, 0, 'empty packages');
+  assert.notStrictEqual(runSelectStep(run, { packages: 'v', ref: 'v1.0.0' }).status, 0, 'one field');
+  assert.notStrictEqual(runSelectStep(run, { packages: 'v packages/a extra', ref: 'v1.0.0' }).status, 0, 'three fields');
+  assert.notStrictEqual(
+    runSelectStep(run, { packages: 'v packages/a\nv packages/b', ref: 'v1.0.0' }).status,
+    0,
+    'two lines with the same prefix',
+  );
+  assert.notStrictEqual(runSelectStep(run, { packages: 'v /abs', ref: 'v1.0.0' }).status, 0, 'an absolute dir');
+  assert.notStrictEqual(runSelectStep(run, { packages: 'v packages/../x', ref: 'v1.0.0' }).status, 0, 'a dir with ..');
+
+  const missingDir = mkdtempSync(path.join(tmpdir(), 'packages-missing-'));
+  writePackageDir(missingDir, 'packages/b', { name: '@x/b', version: '1.0.0' });
+  const missing = runSelectStep(run, {
+    packages: 'v packages/missing\nvv packages/b',
+    ref: 'v1.0.0',
+    cwd: missingDir,
+  });
+  assert.notStrictEqual(missing.status, 0, 'package.json missing from the matched dir');
+
+  const blankDir = mkdtempSync(path.join(tmpdir(), 'packages-blank-'));
+  writePackageDir(blankDir, 'packages/a', { name: '@x/a', version: '1.0.0' });
+  const blank = runSelectStep(run, { packages: '\n  v packages/a  \n\n', ref: 'v1.0.0', cwd: blankDir });
+  assert.strictEqual(blank.status, 0, blank.stderr);
 });
 
 test('npm-ship-release-setup-sha-matches-release-gate', () => {
@@ -113,7 +206,8 @@ test('npm-ship-publishes-once-without-provenance', () => {
 
 test('npm-ship-build-command-reaches-shell-through-env', () => {
   const job = publishJob();
-  const buildStep = job.steps[2];
+  const buildStep = job.steps.find((s) => s.name === 'build');
+  assert.ok(buildStep, 'job "publish" must have the "build" step');
   assert.strictEqual(buildStep.run, 'bash -eo pipefail -c "$BUILD_COMMAND"');
   assert.ok(buildStep.env && typeof buildStep.env === 'object');
   const values = Object.values(buildStep.env);
@@ -265,8 +359,20 @@ test('npm-ship-checks-the-tarball-under-the-npm-that-publishes', () => {
   assert.ok(upgrade < check && check < publish, 'npm is upgraded before the tarball check, which runs before publish');
 });
 
+test('npm-ship-builds-checks-and-publishes-in-the-chosen-dir', () => {
+  const rawSteps = RAW.jobs.publish.steps;
+  const buildStep = rawSteps.find((s) => s.name === 'build');
+  const tarballCheckStep = rawSteps.find((s) => s.name === 'the tarball holds dist and nothing else');
+  const publishStep = rawSteps.find((s) => s.name === 'publish');
+
+  assert.strictEqual(tarballCheckStep['working-directory'], '${{ steps.pkg.outputs.dir }}');
+  assert.strictEqual(publishStep['working-directory'], '${{ steps.pkg.outputs.dir }}');
+  assert.strictEqual(buildStep['working-directory'], undefined, 'build still runs at the repo root');
+  assert.strictEqual(buildStep.run, 'bash -eo pipefail -c "$BUILD_COMMAND"');
+});
+
 test('npm-ship-build-command-fails-when-any-part-fails', () => {
-  const run = publishJob().steps[2].run;
+  const run = publishJob().steps.find((s) => s.name === 'build').run;
   for (const command of ['false; true', 'false | true', 'true; false']) {
     assert.throws(
       () => execFileSync('bash', ['-c', run], { env: { PATH: process.env.PATH, BUILD_COMMAND: command }, stdio: 'ignore' }),

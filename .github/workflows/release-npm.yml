@@ -7,11 +7,14 @@ name: Release npm
 # Runs only on a tag push, never on a workflow_dispatch -- a dispatch is
 # useful for exercising the gate, not for shipping a package a second time.
 #
-# The tag is checked against the publishing package's own version, with the
-# caller's tag prefix stripped first (`v` for most repos, `authz-store-v`
-# for a repo that tags more than one package). The tarball is checked
-# against the manifest before anything is published: only `dist/**` plus
-# `package.json`, `README.md` and `LICENSE` may be in it.
+# `packages` names one `<tag-prefix> <package-dir>` line per package this
+# repo publishes; the job picks the line whose prefix the pushed tag starts
+# with (the longest one, when more than one matches) and builds, checks and
+# publishes that directory. The tag is then checked against that package's
+# own version, with the matched prefix stripped first (`v` for most repos,
+# `authz-store-v` for a repo that tags more than one package). The tarball
+# is checked against the manifest before anything is published: only
+# `dist/**` plus `package.json`, `README.md` and `LICENSE` may be in it.
 #
 # No provenance attestation: npm refuses one made against a private source
 # repository, and every repo this runs in is one.
@@ -34,16 +37,14 @@ on:
       node-version:
         type: string
         default: '22'
-      find-package-script:
+      packages:
         description: >-
-          Path, in the caller's checkout, to a script that writes dir, name
-          and version to GITHUB_OUTPUT for the package that publishes.
+          One "<tag-prefix> <package-dir>" line per package this repo
+          publishes. The line whose prefix the pushed tag starts with
+          (the longest one, when more than one matches) is the one built,
+          checked and published.
         type: string
-        default: .github/scripts/find-publishable-package.mjs
-      tag-prefix:
-        description: Stripped from the pushed tag before it is compared to the package version.
-        type: string
-        default: v
+        required: true
       build-command:
         type: string
         default: pnpm build
@@ -69,9 +70,61 @@ jobs:
 
       - name: which package publishes
         id: pkg
-        run: node "$FIND_PACKAGE_SCRIPT"
+        run: |
+          node <<'NODE_SCRIPT'
+          const fs = require('fs');
+          const packages = process.env.PACKAGES || '';
+          const ref = process.env.GITHUB_REF_NAME || '';
+          const lines = packages.split('\n').map((l) => l.trim()).filter((l) => l.length > 0);
+          if (lines.length === 0) {
+            console.error('packages holds no lines');
+            process.exit(1);
+          }
+          const seenPrefixes = new Set();
+          const entries = [];
+          for (const line of lines) {
+            const fields = line.split(/\s+/);
+            if (fields.length !== 2) {
+              console.error(`packages line must hold exactly two fields: ${line}`);
+              process.exit(1);
+            }
+            const [prefix, dir] = fields;
+            if (dir.startsWith('/')) {
+              console.error(`packages dir must be relative: ${dir}`);
+              process.exit(1);
+            }
+            if (`/${dir}/`.includes('/../')) {
+              console.error(`packages dir must not hold ..: ${dir}`);
+              process.exit(1);
+            }
+            if (seenPrefixes.has(prefix)) {
+              console.error(`packages prefix repeated: ${prefix}`);
+              process.exit(1);
+            }
+            seenPrefixes.add(prefix);
+            entries.push({ prefix, dir });
+          }
+          let best = null;
+          for (const entry of entries) {
+            if (ref.startsWith(entry.prefix) && (!best || entry.prefix.length > best.prefix.length)) {
+              best = entry;
+            }
+          }
+          if (!best) {
+            console.error(`no packages line's prefix matches tag ${ref}`);
+            process.exit(1);
+          }
+          const manifestPath = `${best.dir}/package.json`;
+          if (!fs.existsSync(manifestPath)) {
+            console.error(`no package.json in ${best.dir}`);
+            process.exit(1);
+          }
+          const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+          const output = [`dir=${best.dir}`, `name=${manifest.name}`, `version=${manifest.version}`, `prefix=${best.prefix}`];
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, output.join('\n') + '\n');
+          NODE_SCRIPT
         env:
-          FIND_PACKAGE_SCRIPT: ${{ inputs.find-package-script }}
+          PACKAGES: ${{ inputs.packages }}
 
       - name: build
         run: bash -eo pipefail -c "$BUILD_COMMAND"
@@ -92,7 +145,7 @@ jobs:
           fi
           echo "publishing $PKG_NAME@$PKG_VERSION"
         env:
-          TAG_PREFIX: ${{ inputs.tag-prefix }}
+          TAG_PREFIX: ${{ steps.pkg.outputs.prefix }}
           PKG_NAME: ${{ steps.pkg.outputs.name }}
           PKG_VERSION: ${{ steps.pkg.outputs.version }}
 

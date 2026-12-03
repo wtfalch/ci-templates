@@ -53,3 +53,6 @@ jobs:
       contents: read
       id-token: write
     uses: wtfalch/ci-templates/.github/workflows/release-npm.yml@aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+    with:
+      packages: |
+        v packages/example
