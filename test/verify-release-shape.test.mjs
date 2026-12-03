@@ -645,6 +645,14 @@ test('verifier-refuses-a-tag-pattern-no-packages-line-covers', () => {
     '        v packages/example\n        house-v packages/house\n',
   );
   assert.deepStrictEqual(verifyReleaseShape(withBothLines), []);
+
+  // A prefix that is only the start of the pattern leaves more than `*`
+  // after it ("v*" after "house-"), so it does not cover the pattern.
+  const withShortLine = withHouseTag.replace(
+    '        v packages/example\n',
+    '        v packages/example\n        house- packages/house\n',
+  );
+  assertViolation(withShortLine, RULE_EVERY_TAG_HAS_PACKAGES_LINE);
 });
 
 test('verifier-refuses-a-release-npm-job-with-no-packages', () => {

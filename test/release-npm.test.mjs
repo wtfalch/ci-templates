@@ -359,14 +359,17 @@ function withStubPnpm(fn) {
 }
 
 function makeTarball(entries) {
+  // The `package/` prefix is built on disk, not with GNU tar's --transform,
+  // so the test runs the same under bsdtar on a Mac.
   const dir = mkdtempSync(path.join(tmpdir(), 'tarball-src-'));
   for (const [entryPath, content] of Object.entries(entries)) {
-    const full = path.join(dir, entryPath);
+    const full = path.join(dir, 'package', entryPath);
     mkdirSync(path.dirname(full), { recursive: true });
     writeFileSync(full, content);
   }
   const tarballPath = path.join(mkdtempSync(path.join(tmpdir(), 'tarball-out-')), 'release.tgz');
-  execFileSync('tar', ['-czf', tarballPath, '--transform', 's,^,package/,', ...Object.keys(entries)], { cwd: dir });
+  const members = Object.keys(entries).map((entryPath) => `package/${entryPath}`);
+  execFileSync('tar', ['-czf', tarballPath, ...members], { cwd: dir });
   return tarballPath;
 }
 
