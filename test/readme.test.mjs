@@ -99,3 +99,12 @@ test('readme-says-where-the-pin-comes-from', () => {
     'README must say a caller pins a commit SHA, not "main"',
   );
 });
+
+test('readme-says-the-tarball-is-packed-by-pnpm', () => {
+  assert.ok(
+    README.includes(
+      '`release-npm.yml` packs the package with `pnpm pack`, checks that tarball, and publishes that file',
+    ),
+    'README must say the tarball is packed by pnpm, checked, then published as that file',
+  );
+});

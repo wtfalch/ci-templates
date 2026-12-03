@@ -7,11 +7,20 @@ name: Release npm
 # Runs only on a tag push, never on a workflow_dispatch -- a dispatch is
 # useful for exercising the gate, not for shipping a package a second time.
 #
-# The tag is checked against the publishing package's own version, with the
-# caller's tag prefix stripped first (`v` for most repos, `authz-store-v`
-# for a repo that tags more than one package). The tarball is checked
-# against the manifest before anything is published: only `dist/**` plus
-# `package.json`, `README.md` and `LICENSE` may be in it.
+# `packages` names one `<tag-prefix> <package-dir>` line per package this
+# repo publishes; the job picks the line whose prefix the pushed tag starts
+# with (the longest one, when more than one matches) and builds, checks and
+# publishes that directory. The tag is then checked against that package's
+# own version, with the matched prefix stripped first (`v` for most repos,
+# `authz-store-v` for a repo that tags more than one package).
+#
+# `release-npm.yml` packs the package with `pnpm pack`, checks that
+# tarball, and publishes that file: a directory publish would ship
+# `package.json` as written, `workspace:` ranges included, and those are
+# never installable once they reach the registry. The tarball's file list
+# (every entry under `package/`) must hold `package.json`, `README.md` and
+# `LICENSE`, at least one file under `dist/`, and nothing else; and its
+# packed manifest must hold no `workspace:` range in any dependency field.
 #
 # No provenance attestation: npm refuses one made against a private source
 # repository, and every repo this runs in is one.
@@ -34,16 +43,14 @@ on:
       node-version:
         type: string
         default: '22'
-      find-package-script:
+      packages:
         description: >-
-          Path, in the caller's checkout, to a script that writes dir, name
-          and version to GITHUB_OUTPUT for the package that publishes.
+          One "<tag-prefix> <package-dir>" line per package this repo
+          publishes. The line whose prefix the pushed tag starts with
+          (the longest one, when more than one matches) is the one built,
+          checked and published.
         type: string
-        default: .github/scripts/find-publishable-package.mjs
-      tag-prefix:
-        description: Stripped from the pushed tag before it is compared to the package version.
-        type: string
-        default: v
+        required: true
       build-command:
         type: string
         default: pnpm build
@@ -69,9 +76,70 @@ jobs:
 
       - name: which package publishes
         id: pkg
-        run: node "$FIND_PACKAGE_SCRIPT"
+        run: |
+          node <<'NODE_SCRIPT'
+          const fs = require('fs');
+          const packages = process.env.PACKAGES || '';
+          const ref = process.env.GITHUB_REF_NAME || '';
+          const lines = packages.split('\n').map((l) => l.trim()).filter((l) => l.length > 0);
+          if (lines.length === 0) {
+            console.error('packages holds no lines');
+            process.exit(1);
+          }
+          const seenPrefixes = new Set();
+          const entries = [];
+          for (const line of lines) {
+            const fields = line.split(/\s+/);
+            if (fields.length !== 2) {
+              console.error(`packages line must hold exactly two fields: ${line}`);
+              process.exit(1);
+            }
+            const [prefix, dir] = fields;
+            if (dir.startsWith('/')) {
+              console.error(`packages dir must be relative: ${dir}`);
+              process.exit(1);
+            }
+            if (`/${dir}/`.includes('/../')) {
+              console.error(`packages dir must not hold ..: ${dir}`);
+              process.exit(1);
+            }
+            if (seenPrefixes.has(prefix)) {
+              console.error(`packages prefix repeated: ${prefix}`);
+              process.exit(1);
+            }
+            seenPrefixes.add(prefix);
+            entries.push({ prefix, dir });
+          }
+          let best = null;
+          for (const entry of entries) {
+            if (ref.startsWith(entry.prefix) && (!best || entry.prefix.length > best.prefix.length)) {
+              best = entry;
+            }
+          }
+          if (!best) {
+            console.error(`no packages line's prefix matches tag ${ref}`);
+            process.exit(1);
+          }
+          const manifestPath = `${best.dir}/package.json`;
+          if (!fs.existsSync(manifestPath)) {
+            console.error(`no package.json in ${best.dir}`);
+            process.exit(1);
+          }
+          const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+          // Each value becomes one GITHUB_OUTPUT line, so a line break in it
+          // would write an output of its own.
+          for (const field of ['name', 'version']) {
+            const value = manifest[field];
+            if (typeof value !== 'string' || value === '' || /[\r\n]/.test(value)) {
+              console.error(`${manifestPath}: "${field}" must be a non-empty string on one line`);
+              process.exit(1);
+            }
+          }
+          const output = [`dir=${best.dir}`, `name=${manifest.name}`, `version=${manifest.version}`, `prefix=${best.prefix}`];
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, output.join('\n') + '\n');
+          NODE_SCRIPT
         env:
-          FIND_PACKAGE_SCRIPT: ${{ inputs.find-package-script }}
+          PACKAGES: ${{ inputs.packages }}
 
       - name: build
         run: bash -eo pipefail -c "$BUILD_COMMAND"
@@ -92,37 +160,91 @@ jobs:
           fi
           echo "publishing $PKG_NAME@$PKG_VERSION"
         env:
-          TAG_PREFIX: ${{ inputs.tag-prefix }}
+          TAG_PREFIX: ${{ steps.pkg.outputs.prefix }}
           PKG_NAME: ${{ steps.pkg.outputs.name }}
           PKG_VERSION: ${{ steps.pkg.outputs.version }}
 
       # npm 11.5.1+ is what understands OIDC; the runner's bundled npm may be
       # older than that regardless of the Node version. It is upgraded before
-      # the tarball check, so the check and the publish use the same npm.
+      # the publish, so the step that ships the tarball has it.
       - run: npm install -g npm@latest
 
-      - name: the tarball holds dist and nothing else
+      # pnpm rewrites a workspace: range to a real one as it packs, which a
+      # plain directory ship never does. npm_config_ignore_scripts keeps a
+      # package's own prepack from running a second time (the build step
+      # already ran); pnpm 10 refuses an --ignore-scripts flag of its own.
+      - name: pack the tarball
+        id: pack
         working-directory: ${{ steps.pkg.outputs.dir }}
         run: |
+          pnpm pack --out "$TARBALL"
+          echo "tarball=$TARBALL" >> "$GITHUB_OUTPUT"
+        env:
+          TARBALL: ${{ runner.temp }}/release.tgz
+          npm_config_ignore_scripts: 'true'
+
+      - name: the tarball holds dist and nothing else
+        run: |
           set -euo pipefail
-          npm pack --dry-run --json --ignore-scripts | node -e '
-            const parsed = JSON.parse(require("fs").readFileSync(0, "utf8"));
-            const entry = Array.isArray(parsed) ? parsed[0] : Object.values(parsed)[0];
-            if (!entry || !Array.isArray(entry.files)) {
-              console.error("npm pack --json gave an unexpected shape; neither an array nor an object of one package was found");
+          FILES="$(tar -tzf "$TARBALL")" MANIFEST="$(tar -xzOf "$TARBALL" package/package.json)" node <<'NODE_SCRIPT'
+          const files = (process.env.FILES || '')
+            .split('\n')
+            .map((f) => f.trim())
+            .filter((f) => f.length > 0 && !f.endsWith('/'));
+          const names = [];
+          for (const file of files) {
+            if (!file.startsWith('package/')) {
+              console.error(`unexpected in the tarball: ${file}`);
               process.exit(1);
             }
-            const files = entry.files.map((f) => f.path);
-            const required = ["package.json", "README.md", "LICENSE"];
-            const missing = required.filter((f) => !files.includes(f));
-            const stray = files.filter((f) => !f.startsWith("dist/") && !required.includes(f));
-            const hasDist = files.some((f) => f.startsWith("dist/"));
-            if (missing.length) { console.error("missing from the tarball:", missing.join(", ")); process.exit(1); }
-            if (stray.length) { console.error("unexpected in the tarball:", stray.join(", ")); process.exit(1); }
-            if (!hasDist) { console.error("no files under dist/ in the tarball"); process.exit(1); }
-            console.log(`${files.length} files, dist plus package.json, README.md and LICENSE`);
-          '
+            names.push(file.slice('package/'.length));
+          }
+          const required = ['package.json', 'README.md', 'LICENSE'];
+          const missing = required.filter((f) => !names.includes(f));
+          const stray = names.filter((f) => !f.startsWith('dist/') && !required.includes(f));
+          const hasDist = names.some((f) => f.startsWith('dist/'));
+          if (missing.length) {
+            console.error(`missing from the tarball: ${missing.join(', ')}`);
+            process.exit(1);
+          }
+          if (stray.length) {
+            console.error(`unexpected in the tarball: ${stray.join(', ')}`);
+            process.exit(1);
+          }
+          if (!hasDist) {
+            console.error('no files under dist/ in the tarball');
+            process.exit(1);
+          }
+          const manifest = JSON.parse(process.env.MANIFEST);
+          if (!process.env.PKG_NAME || manifest.name !== process.env.PKG_NAME || manifest.version !== process.env.PKG_VERSION) {
+            console.error(`the tarball holds ${manifest.name}@${manifest.version}, not ${process.env.PKG_NAME}@${process.env.PKG_VERSION}`);
+            process.exit(1);
+          }
+          for (const field of ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']) {
+            const deps = manifest[field];
+            if (!deps || typeof deps !== 'object') continue;
+            for (const [depName, range] of Object.entries(deps)) {
+              if (typeof range === 'string' && range.startsWith('workspace:')) {
+                console.error(`workspace range in the tarball: ${depName} ${range}`);
+                process.exit(1);
+              }
+            }
+          }
+          console.log(`${names.length} files, dist plus package.json, README.md and LICENSE`);
+          NODE_SCRIPT
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+          PKG_NAME: ${{ steps.pkg.outputs.name }}
+          PKG_VERSION: ${{ steps.pkg.outputs.version }}
 
       - name: publish
-        working-directory: ${{ steps.pkg.outputs.dir }}
-        run: npm publish --access public --ignore-scripts
+        run: |
+          [ -n "$PKG_VERSION" ] || { echo "no version to publish" >&2; exit 1; }
+          tag_args=()
+          case "$PKG_VERSION" in
+            *-*) tag_args=(--tag next) ;;
+          esac
+          npm publish "$TARBALL" --access public --ignore-scripts "${tag_args[@]}"
+        env:
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+          PKG_VERSION: ${{ steps.pkg.outputs.version }}

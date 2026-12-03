@@ -50,6 +50,9 @@ jobs:
       contents: read
       id-token: write
     uses: wtfalch/ci-templates/.github/workflows/release-npm.yml@<sha>
+    with:
+      packages: |
+        v packages/example
 ```
 
 A repo that deploys instead of publishing to npm swaps the `ship` job for
@@ -99,10 +102,12 @@ picks up a pinned SHA here like any other action.
 | `database-url-var` | `TEST_DATABASE_URL` |
 | `extra-command` | `''` |
 | `workflow-path` | `.github/workflows/release.yml` |
+| `timeout-minutes` | `20` |
 
 Set `postgres: true` to run `gate-postgres` (a Postgres service, plus
-`extra-command` after the check command, with the database URL in the env
-var `database-url-var` names) instead of the plain `gate` job.
+`extra-command` after the check command) instead of the plain `gate` job.
+`check-command` and `extra-command` both run with the database URL, in the
+env var `database-url-var` names.
 
 ### `release-npm.yml`
 
@@ -110,9 +115,15 @@ var `database-url-var` names) instead of the plain `gate` job.
 | --- | --- |
 | `runner` | `puzl-ubuntu-latest` |
 | `node-version` | `22` |
-| `find-package-script` | `.github/scripts/find-publishable-package.mjs` |
-| `tag-prefix` | `v` |
+| `packages` | `required` |
 | `build-command` | `pnpm build` |
+
+`packages` is one `<tag-prefix> <package-dir>` line per package this repo
+publishes. The job picks the line whose prefix the pushed tag starts with
+(the longest one, when more than one matches), and builds, checks and
+publishes that directory.
+
+`release-npm.yml` packs the package with `pnpm pack`, checks that tarball, and publishes that file.
 
 ### `release-deploy.yml`
 

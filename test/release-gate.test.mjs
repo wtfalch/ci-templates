@@ -64,12 +64,30 @@ test('gate-holds-contents-read-and-no-secret', () => {
 
   for (const [jobId, job] of Object.entries(WORKFLOW.jobs)) {
     assert.deepStrictEqual(job.permissions, { contents: 'read' }, `job "${jobId}" permissions must be {contents: read}`);
-    assert.ok(job.timeoutMinutes !== undefined, `job "${jobId}" must set timeout-minutes`);
-    assert.ok(job.timeoutMinutes <= 30, `job "${jobId}" timeout-minutes must be at most 30`);
+    assert.strictEqual(job.timeoutMinutes, '${{ inputs.timeout-minutes }}', `job "${jobId}" timeout-minutes must be "\${{ inputs.timeout-minutes }}"`);
   }
+
+  const inputs = rawInputs();
+  assert.ok(inputs['timeout-minutes'].default <= 30, 'timeout-minutes default must be at most 30');
 
   assert.ok(!WORKFLOW_TEXT.includes('id-token'), 'workflow file must not reference id-token');
   assert.ok(!WORKFLOW_TEXT.includes('secrets.'), 'workflow file must not reference secrets.*');
+});
+
+test('gate-timeout-is-an-input-defaulting-to-twenty', () => {
+  const inputs = rawInputs();
+  assert.strictEqual(inputs['timeout-minutes'].type, 'number');
+  assert.strictEqual(inputs['timeout-minutes'].default, 20);
+});
+
+test('gate-timeout-input-reaches-both-jobs', () => {
+  for (const jobId of ['gate', 'gate-postgres']) {
+    assert.strictEqual(
+      WORKFLOW.jobs[jobId].timeoutMinutes,
+      '${{ inputs.timeout-minutes }}',
+      `job "${jobId}" timeout-minutes must be "\${{ inputs.timeout-minutes }}"`,
+    );
+  }
 });
 
 test('gate-with-postgres-runs-a-service-and-the-extra-command', () => {
@@ -95,7 +113,7 @@ test('gate-with-postgres-runs-a-service-and-the-extra-command', () => {
   const [setupStep, verifyStep, checkStep, extraStep] = gatePostgres.steps;
   assert.match(setupStep.uses, RELEASE_SETUP_PATTERN);
   assert.match(verifyStep.uses, VERIFY_SHAPE_PATTERN);
-  assert.deepStrictEqual(checkStep, gate.steps[2]);
+  assert.notDeepStrictEqual(checkStep, gate.steps[2], 'the two check steps now differ: only gate-postgres sets the database URL');
 
   assert.strictEqual(extraStep.uses, undefined);
   assert.strictEqual(extraStep.run, 'env "$URL_VAR=$DB_URL" bash -eo pipefail -c "$EXTRA_COMMAND"');
@@ -108,7 +126,7 @@ test('gate-with-postgres-runs-a-service-and-the-extra-command', () => {
 
   for (const [jobId, job] of Object.entries(WORKFLOW.jobs)) {
     for (const step of job.steps ?? []) {
-      if (step === extraStep) continue;
+      if (step === extraStep || step === checkStep) continue;
       assert.ok(
         !(step.env && 'DB_URL' in step.env),
         `job "${jobId}" step "${step.id ?? step.name ?? step.uses ?? step.run}" must not hold DB_URL in its env`,
@@ -117,12 +135,60 @@ test('gate-with-postgres-runs-a-service-and-the-extra-command', () => {
   }
 });
 
+test('gate-postgres-check-step-holds-the-database-url', () => {
+  const checkStep = RAW.jobs['gate-postgres'].steps.find((s) => s.name === 'Run the check command');
+  assert.strictEqual(checkStep.run, 'env "$URL_VAR=$DB_URL" bash -eo pipefail -c "$CHECK_COMMAND"');
+  assert.deepStrictEqual(checkStep.env, {
+    CHECK_COMMAND: '${{ inputs.check-command }}',
+    URL_VAR: '${{ inputs.database-url-var }}',
+    DB_URL,
+  });
+});
+
+test('gate-without-postgres-holds-no-database-url', () => {
+  const checkStep = RAW.jobs.gate.steps.find((s) => s.name === 'Run the check command');
+  assert.strictEqual(checkStep.run, 'bash -eo pipefail -c "$CHECK_COMMAND"');
+  assert.deepStrictEqual(checkStep.env, { CHECK_COMMAND: '${{ inputs.check-command }}' });
+
+  for (const step of RAW.jobs.gate.steps) {
+    assert.ok(!(step.env && ('DB_URL' in step.env || 'URL_VAR' in step.env)), 'job "gate" must hold no database URL');
+  }
+});
+
+test('gate-postgres-check-command-sees-the-url-and-fails-on-any-part', () => {
+  const run = RAW.jobs['gate-postgres'].steps.find((s) => s.name === 'Run the check command').run;
+
+  const out = execFileSync('bash', ['-c', run], {
+    env: { PATH: process.env.PATH, CHECK_COMMAND: 'printenv MY_DB_URL', URL_VAR: 'MY_DB_URL', DB_URL: 'postgres://x' },
+    encoding: 'utf8',
+  });
+  assert.strictEqual(out, 'postgres://x\n');
+
+  assert.throws(() =>
+    execFileSync('bash', ['-c', run], {
+      env: { PATH: process.env.PATH, CHECK_COMMAND: 'false; true', URL_VAR: 'MY_DB_URL', DB_URL: 'postgres://x' },
+      stdio: 'ignore',
+    }),
+  );
+});
+
+test('gate-extra-command-step-is-unchanged', () => {
+  const extraStep = RAW.jobs['gate-postgres'].steps.find((s) => s.name === 'Run the extra command');
+  assert.strictEqual(extraStep.run, 'env "$URL_VAR=$DB_URL" bash -eo pipefail -c "$EXTRA_COMMAND"');
+  assert.deepStrictEqual(extraStep.env, {
+    URL_VAR: '${{ inputs.database-url-var }}',
+    DB_URL,
+    EXTRA_COMMAND: '${{ inputs.extra-command }}',
+  });
+  assert.strictEqual(extraStep.if, "${{ inputs.extra-command != '' }}");
+});
+
 test('check-command-runs-as-one-shell-command', () => {
   for (const jobId of ['gate', 'gate-postgres']) {
     const step = RAW.jobs[jobId].steps.find((s) => s.name === 'Run the check command');
     assert.ok(step, `job "${jobId}" must have the check step`);
     const out = execFileSync('bash', ['-c', step.run], {
-      env: { PATH: process.env.PATH, CHECK_COMMAND: 'printf a && printf "b c"' },
+      env: { PATH: process.env.PATH, CHECK_COMMAND: 'printf a && printf "b c"', URL_VAR: 'TEST_DATABASE_URL', DB_URL },
       encoding: 'utf8',
     });
     assert.strictEqual(out, 'ab c', `job "${jobId}" must run a compound check command with its quoting intact`);
