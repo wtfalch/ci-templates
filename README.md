@@ -99,6 +99,7 @@ picks up a pinned SHA here like any other action.
 | `database-url-var` | `TEST_DATABASE_URL` |
 | `extra-command` | `''` |
 | `workflow-path` | `.github/workflows/release.yml` |
+| `timeout-minutes` | `20` |
 
 Set `postgres: true` to run `gate-postgres` (a Postgres service, plus
 `extra-command` after the check command) instead of the plain `gate` job.

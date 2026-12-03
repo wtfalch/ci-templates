@@ -64,12 +64,30 @@ test('gate-holds-contents-read-and-no-secret', () => {
 
   for (const [jobId, job] of Object.entries(WORKFLOW.jobs)) {
     assert.deepStrictEqual(job.permissions, { contents: 'read' }, `job "${jobId}" permissions must be {contents: read}`);
-    assert.ok(job.timeoutMinutes !== undefined, `job "${jobId}" must set timeout-minutes`);
-    assert.ok(job.timeoutMinutes <= 30, `job "${jobId}" timeout-minutes must be at most 30`);
+    assert.strictEqual(job.timeoutMinutes, '${{ inputs.timeout-minutes }}', `job "${jobId}" timeout-minutes must be "\${{ inputs.timeout-minutes }}"`);
   }
+
+  const inputs = rawInputs();
+  assert.ok(inputs['timeout-minutes'].default <= 30, 'timeout-minutes default must be at most 30');
 
   assert.ok(!WORKFLOW_TEXT.includes('id-token'), 'workflow file must not reference id-token');
   assert.ok(!WORKFLOW_TEXT.includes('secrets.'), 'workflow file must not reference secrets.*');
+});
+
+test('gate-timeout-is-an-input-defaulting-to-twenty', () => {
+  const inputs = rawInputs();
+  assert.strictEqual(inputs['timeout-minutes'].type, 'number');
+  assert.strictEqual(inputs['timeout-minutes'].default, 20);
+});
+
+test('gate-timeout-input-reaches-both-jobs', () => {
+  for (const jobId of ['gate', 'gate-postgres']) {
+    assert.strictEqual(
+      WORKFLOW.jobs[jobId].timeoutMinutes,
+      '${{ inputs.timeout-minutes }}',
+      `job "${jobId}" timeout-minutes must be "\${{ inputs.timeout-minutes }}"`,
+    );
+  }
 });
 
 test('gate-with-postgres-runs-a-service-and-the-extra-command', () => {

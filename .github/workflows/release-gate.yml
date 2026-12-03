@@ -50,6 +50,10 @@ on:
         description: Path, in the caller's checkout, to the workflow to verify.
         type: string
         default: .github/workflows/release.yml
+      timeout-minutes:
+        description: timeout-minutes for both jobs.
+        type: number
+        default: 20
 
 permissions:
   contents: read
@@ -59,7 +63,7 @@ jobs:
     name: Gate
     if: ${{ !inputs.postgres }}
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 20
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
     steps:
@@ -78,7 +82,7 @@ jobs:
     name: Gate (Postgres)
     if: ${{ inputs.postgres }}
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 20
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
     services:
