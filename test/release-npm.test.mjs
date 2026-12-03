@@ -200,8 +200,69 @@ test('npm-ship-publishes-once-without-provenance', () => {
   const lines = WORKFLOW_TEXT.split('\n');
   const publishLines = lines.filter((l) => l.includes('npm publish'));
   assert.strictEqual(publishLines.length, 1, 'exactly one line must hold npm publish');
-  assert.ok(publishLines[0].includes('--ignore-scripts'));
+  assert.ok(publishLines[0].includes('--access public --ignore-scripts'));
   assert.ok(!WORKFLOW_TEXT.includes('--provenance'), 'no line may hold --provenance');
+});
+
+function publishStepRun() {
+  const step = publishJob().steps.find((s) => s.name === 'publish');
+  assert.ok(step, 'job "publish" must have the "publish" step');
+  return step;
+}
+
+// A stub `npm` that writes one argument per line to stdout, and also
+// records that it ran at all (so a test can assert it was never called).
+function withStubNpmArgs(fn) {
+  const dir = mkdtempSync(path.join(tmpdir(), 'npm-argstub-'));
+  const npmPath = path.join(dir, 'npm');
+  const callsPath = path.join(dir, 'calls');
+  writeFileSync(npmPath, `#!/usr/bin/env bash\necho called >> "${callsPath}"\nfor a in "$@"; do echo "$a"; done\n`);
+  chmodSync(npmPath, 0o755);
+  fn(dir, callsPath);
+}
+
+test('npm-ship-publishes-a-prerelease-under-next', () => {
+  const run = publishStepRun().run;
+  withStubNpmArgs((stubDir) => {
+    const out = execFileSync('bash', ['-c', run], {
+      env: { PATH: `${stubDir}:${process.env.PATH}`, PKG_VERSION: '0.1.0-alpha.3' },
+      encoding: 'utf8',
+    });
+    assert.strictEqual(out, 'publish\n--access\npublic\n--ignore-scripts\n--tag\nnext\n');
+  });
+});
+
+test('npm-ship-publishes-a-stable-version-under-the-default-tag', () => {
+  const run = publishStepRun().run;
+  withStubNpmArgs((stubDir) => {
+    const out = execFileSync('bash', ['-c', run], {
+      env: { PATH: `${stubDir}:${process.env.PATH}`, PKG_VERSION: '1.2.3' },
+      encoding: 'utf8',
+    });
+    assert.strictEqual(out, 'publish\n--access\npublic\n--ignore-scripts\n');
+  });
+});
+
+test('npm-ship-publish-step-reads-the-version-through-env', () => {
+  const step = publishStepRun();
+  assert.ok(!step.run.includes('${{'), 'the publish step run text must hold no "${{" expression');
+  assert.ok(step.env && typeof step.env === 'object');
+  const entry = Object.entries(step.env).find(([, v]) => v === '${{ steps.pkg.outputs.version }}');
+  assert.ok(entry, 'the publish step env must carry "${{ steps.pkg.outputs.version }}"');
+  assert.ok(step.run.includes(`$${entry[0]}`), 'the run text must read the version through that env var');
+});
+
+test('npm-ship-refuses-to-publish-a-version-with-no-value', () => {
+  const run = publishStepRun().run;
+  withStubNpmArgs((stubDir, callsPath) => {
+    assert.throws(() =>
+      execFileSync('bash', ['-c', run], {
+        env: { PATH: `${stubDir}:${process.env.PATH}`, PKG_VERSION: '' },
+        stdio: 'ignore',
+      }),
+    );
+    assert.ok(!existsSync(callsPath), 'npm must not be called when PKG_VERSION is empty');
+  });
 });
 
 test('npm-ship-build-command-reaches-shell-through-env', () => {

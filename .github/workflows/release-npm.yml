@@ -178,4 +178,12 @@ jobs:
 
       - name: publish
         working-directory: ${{ steps.pkg.outputs.dir }}
-        run: npm publish --access public --ignore-scripts
+        run: |
+          [ -n "$PKG_VERSION" ] || { echo "no version to publish" >&2; exit 1; }
+          tag_args=()
+          case "$PKG_VERSION" in
+            *-*) tag_args=(--tag next) ;;
+          esac
+          npm publish --access public --ignore-scripts "${tag_args[@]}"
+        env:
+          PKG_VERSION: ${{ steps.pkg.outputs.version }}
