@@ -88,6 +88,10 @@ and copy the first column into each `@<sha>` placeholder. Bump it by hand
 when this repo's templates change; Renovate's `github-actions` manager also
 picks up a pinned SHA here like any other action.
 
+Every caller pins this repo's reusable workflows and actions the same way,
+`@<sha>` or a release tag such as `@v1`, never `@main`: a push to `main`
+here would otherwise change CI in every caller on its next run.
+
 ## Inputs
 
 ### `release-gate.yml`
