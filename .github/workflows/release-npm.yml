@@ -69,7 +69,7 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: wtfalch/ci-templates/.github/actions/release-setup@b8af4e89b8e1265fbd7902a7d792f2f1a9aed20c
+      - uses: wtfalch/ci-templates/.github/actions/release-setup@012e3c93e42b6b05ce9744319bbbc7058313259d
         with:
           node-version: ${{ inputs.node-version }}
           registry-url: https://registry.npmjs.org

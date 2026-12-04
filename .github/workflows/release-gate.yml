@@ -67,10 +67,10 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: wtfalch/ci-templates/.github/actions/release-setup@b8af4e89b8e1265fbd7902a7d792f2f1a9aed20c
+      - uses: wtfalch/ci-templates/.github/actions/release-setup@012e3c93e42b6b05ce9744319bbbc7058313259d
         with:
           node-version: ${{ inputs.node-version }}
-      - uses: wtfalch/ci-templates/.github/actions/verify-release-shape@d6a20b97c9f05c6b55756d20319507728d223cb8
+      - uses: wtfalch/ci-templates/.github/actions/verify-release-shape@012e3c93e42b6b05ce9744319bbbc7058313259d
         with:
           workflow-path: ${{ inputs.workflow-path }}
       - name: Run the check command
@@ -98,10 +98,10 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     steps:
-      - uses: wtfalch/ci-templates/.github/actions/release-setup@b8af4e89b8e1265fbd7902a7d792f2f1a9aed20c
+      - uses: wtfalch/ci-templates/.github/actions/release-setup@012e3c93e42b6b05ce9744319bbbc7058313259d
         with:
           node-version: ${{ inputs.node-version }}
-      - uses: wtfalch/ci-templates/.github/actions/verify-release-shape@d6a20b97c9f05c6b55756d20319507728d223cb8
+      - uses: wtfalch/ci-templates/.github/actions/verify-release-shape@012e3c93e42b6b05ce9744319bbbc7058313259d
         with:
           workflow-path: ${{ inputs.workflow-path }}
       - name: Run the check command
