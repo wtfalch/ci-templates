@@ -28,6 +28,12 @@ inputs:
   sops-version:
     description: Pinned sops version (only used if sops isn't already on PATH)
     default: '3.9.4'
+  sops-sha256:
+    description: >-
+      SHA-256 of the sops linux amd64 binary for `sops-version`, from that
+      release's published checksums file. Bump it together with
+      `sops-version`; the install fails when the download does not match.
+    default: '5488e32bc471de7982ad895dd054bbab3ab91c417a118426134551e9626e4e85'
 
 runs:
   using: composite
@@ -42,6 +48,11 @@ runs:
         VERSION="${{ inputs.sops-version }}"
         URL="https://github.com/getsops/sops/releases/download/v${VERSION}/sops-v${VERSION}.linux.amd64"
         curl -fsSL "$URL" -o /tmp/sops
+        echo "${{ inputs.sops-sha256 }}  /tmp/sops" | sha256sum -c - || {
+          echo "::error::sops download does not match sops-sha256; not installing"
+          rm -f /tmp/sops
+          exit 1
+        }
         sudo install -m 0755 /tmp/sops /usr/local/bin/sops
         rm /tmp/sops
         echo "installed sops $(sops --version | head -1)"
